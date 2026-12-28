@@ -1,0 +1,19 @@
+{
+  "name": "wolfmon",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "vite build",
+    "start": "node src/server/index.js",
+    "test": "node --test",
+    "check": "node --check src/server/index.js && node --check src/server/wolf-client.js && node --check src/web/app.js"
+  },
+  "devDependencies": {
+    "vite": "^6.1.0"
+  }
+}

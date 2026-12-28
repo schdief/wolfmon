@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+data/
+*.db*
+*.sqlite*
+wolfmon-live-secrets.json
+*.pem
+*.key
+id_ed25519*
+id_rsa*
+.DS_Store

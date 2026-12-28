@@ -1,0 +1,633 @@
+const $ = (selector) => document.querySelector(selector);
+const state = { status: null, summary: null, parameters: [], from: '', to: '', price: 35, liveConfigLoaded: false, profileLoaded: false, buildingProfile: null };
+const nf = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 1 });
+const money = new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' });
+const dateFormatter = new Intl.DateTimeFormat('de-DE', { day: '2-digit', month: '2-digit' });
+
+function dateInputValue(date) {
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, 10);
+}
+
+function renderProfileForm(profile) {
+  $('#profile-name').value = profile.name;
+  document.querySelectorAll('[data-profile-key]').forEach((input) => {
+    input.value = profile[input.dataset.profileKey];
+  });
+}
+
+function readProfileForm() {
+  const profile = { name: $('#profile-name').value };
+  document.querySelectorAll('[data-profile-key]').forEach((input) => {
+    profile[input.dataset.profileKey] = Number(input.value);
+  });
+  return profile;
+}
+
+function setRange(kind) {
+  const end = new Date();
+  let start = new Date(end);
+  if (kind === 'today') start.setHours(0, 0, 0, 0);
+  else if (kind === '7') start.setDate(start.getDate() - 6);
+  else if (kind === '30') start.setDate(start.getDate() - 29);
+  else if (kind === 'month') start = new Date(end.getFullYear(), end.getMonth(), 1);
+  else if (kind === 'year') start = new Date(end.getFullYear(), 0, 1);
+  else if (kind === 'all') start = new Date('2000-01-01T00:00:00');
+  state.from = dateInputValue(start);
+  state.to = dateInputValue(end);
+  $('#date-from').value = state.from;
+  $('#date-to').value = state.to;
+  document.querySelectorAll('#range-quick button').forEach((button) => {
+    button.classList.toggle('active', button.dataset.range === kind);
+  });
+  loadSummary();
+}
+
+async function api(url, options) {
+  const response = await fetch(url, options);
+  const data = response.headers.get('content-type')?.includes('json') ? await response.json() : await response.text();
+  if (!response.ok) throw new Error(data?.error ?? `HTTP ${response.status}`);
+  return data;
+}
+
+function paramsQuery() {
+  return `from=${encodeURIComponent(state.from)}&to=${encodeURIComponent(state.to)}`;
+}
+
+function gapDuration(minutes) {
+  const rounded = Math.round(minutes);
+  if (!rounded) return 'unter 1 Min.';
+  const hours = Math.floor(rounded / 60);
+  const rest = rounded % 60;
+  return [hours && `${hours} Std.`, rest && `${rest} Min.`].filter(Boolean).join(' ');
+}
+
+function renderDataGaps({ count, totalMissingMinutes, gaps }) {
+  $('#gap-warning').hidden = !count;
+  if (!count) return;
+  $('#gap-count').textContent = `${count} ${count === 1 ? 'Datenlücke' : 'Datenlücken'} im gewählten Zeitraum`;
+  $('#gap-duration').textContent = `Insgesamt ${gapDuration(totalMissingMinutes)} ohne Daten`;
+  const clock = new Intl.DateTimeFormat('de-DE', { hour: '2-digit', minute: '2-digit' });
+  const entries = [...gaps].reverse().map((gap) => {
+    const start = new Date(gap.from);
+    const end = new Date(gap.to);
+    const when = `${dateFormatter.format(start)}, ${clock.format(start)}`;
+    const nextDay = start.toDateString() !== end.toDateString() ? `${dateFormatter.format(end)}, ` : '';
+    const item = document.createElement('li');
+    item.textContent = gap.ongoing
+      ? `seit ${when} Uhr (${gapDuration(gap.durationMinutes)}, läuft)`
+      : `${when}–${nextDay}${clock.format(end)} Uhr (${gapDuration(gap.durationMinutes)})`;
+    return item;
+  });
+  $('#gap-recent').replaceChildren(...entries.slice(0, 3));
+  $('#gap-history').hidden = count <= 3;
+  $('#gap-history ul').replaceChildren(...entries.slice(3));
+}
+
+function renderChart(container, points, kind) {
+  const hasGaps = points.some((point) => point.hasGap);
+  if (!points.length || (kind === 'jaz' && !hasGaps && !points.some((point) => point.jaz != null))) {
+    container.innerHTML = '<p class="empty-state">Für diesen Zeitraum liegen noch keine Messwerte vor.</p>';
+    return;
+  }
+  const width = 720;
+  const height = 228;
+  const pad = { top: 18, right: kind === 'energy' || kind === 'starts' ? 60 : 28, bottom: 32, left: 43 };
+  const plotW = width - pad.left - pad.right;
+  const plotH = height - pad.top - pad.bottom;
+  const primary = kind === 'energy' ? points.map((point) => point.consumptionKwh)
+    : kind === 'starts' ? points.map((point) => point.compressorStarts)
+      : points.map((point) => point.jaz).filter(Number.isFinite);
+  const secondary = kind === 'energy' ? points.map((point) => point.cost)
+    : kind === 'starts' ? points.map((point) => point.startsPerDay) : [];
+  const maxPrimary = Math.max(...primary, 1) * 1.15;
+  const maxSecondary = Math.max(...secondary, 1) * 1.15;
+  const step = plotW / points.length;
+  const x = (index) => pad.left + (index + 0.5) * step;
+  const bands = points.map((point, i) => point.hasGap
+    ? `<g class="gap-band" transform="translate(${pad.left + i * step} ${pad.top})"><title>Datenlücke: ${gapDuration(point.missingMinutes)}</title><rect width="${step}" height="${plotH}"/><rect width="${step}" height="5"/></g>`
+    : '').join('');
+  const y = (value, max) => pad.top + plotH - ((value ?? 0) / max) * plotH;
+  const bars = kind === 'energy' || kind === 'starts' ? points.map((point, i) => {
+    const barW = Math.min(24, Math.max(5, plotW / points.length * 0.62));
+    const value = kind === 'energy' ? point.consumptionKwh : point.compressorStarts;
+    const label = kind === 'energy'
+      ? `${dateFormatter.format(new Date(point.at))}: ${nf.format(point.consumptionKwh)} kWh · ${money.format(point.cost)}`
+      : `${dateFormatter.format(new Date(point.at))}: ${nf.format(point.compressorStarts)} Starts · ${nf.format(point.startsPerDay)} Starts/Tag`;
+    return `<rect class="chart-bar" x="${x(i) - barW / 2}" y="${y(value, maxPrimary)}" width="${barW}" height="${Math.max(0, pad.top + plotH - y(value, maxPrimary))}" rx="3"><title>${label}</title></rect>`;
+  }).join('') : '';
+  const coords = points.map((point, i) => {
+    const value = kind === 'energy' ? point.cost : kind === 'starts' ? point.startsPerDay : point.jaz;
+    const move = !i || (kind === 'jaz' && points[i - 1].jaz == null);
+    return value == null ? null : `${move ? 'M' : 'L'} ${x(i).toFixed(1)} ${y(value, kind === 'energy' || kind === 'starts' ? maxSecondary : maxPrimary).toFixed(1)}`;
+  }).filter(Boolean).join(' ');
+  const color = kind === 'energy' ? 'cost-line' : kind === 'starts' ? 'starts-line' : 'jaz-line';
+  const line = coords ? `<path class="${color}" d="${coords}" />` : '';
+  const dots = points.map((point, i) => {
+    const value = kind === 'energy' ? point.cost : kind === 'starts' ? point.startsPerDay : point.jaz;
+    if (value == null) return '';
+    const label = kind === 'energy'
+      ? `${dateFormatter.format(new Date(point.at))}: ${nf.format(point.consumptionKwh)} kWh · ${money.format(point.cost)}`
+      : kind === 'starts'
+        ? `${dateFormatter.format(new Date(point.at))}: ${nf.format(point.compressorStarts)} Starts · ${nf.format(point.startsPerDay)} Starts/Tag`
+        : `${dateFormatter.format(new Date(point.at))}: JAZ ${nf.format(point.jaz)} · ${nf.format(point.heatKwh)} kWh Wärme`;
+    return `<circle class="${color}-dot" cx="${x(i)}" cy="${y(value, kind === 'energy' || kind === 'starts' ? maxSecondary : maxPrimary)}" r="5" tabindex="0" role="img" aria-label="${label}"><title>${label}</title></circle>`;
+  }).join('');
+  const guides = [0, 0.5, 1].map((factor) => {
+    const gy = pad.top + plotH * factor;
+    const rightLabel = kind === 'energy' || kind === 'starts'
+      ? `<text class="axis-label" x="${width - pad.right + 8}" y="${gy + 4}">${kind === 'energy' ? money.format(maxSecondary * (1 - factor)) : `${nf.format(maxSecondary * (1 - factor))}/Tag`}</text>`
+      : '';
+    return `<line class="chart-grid-line" x1="${pad.left}" x2="${width - pad.right}" y1="${gy}" y2="${gy}" /><text class="axis-label" x="${pad.left - 8}" y="${gy + 4}" text-anchor="end">${nf.format(maxPrimary * (1 - factor))}</text>${rightLabel}`;
+  }).join('');
+  const labelIndexes = [...new Set([0, Math.floor((points.length - 1) / 2), points.length - 1])];
+  const pointFormatter = state.summary?.interval === 'hour'
+    ? new Intl.DateTimeFormat('de-DE', { hour: '2-digit', minute: '2-digit' })
+    : dateFormatter;
+  const labels = labelIndexes.map((index) => `<text class="axis-label" x="${x(index)}" y="${height - 8}" text-anchor="middle">${pointFormatter.format(new Date(points[index].at))}</text>`).join('');
+  const title = kind === 'energy' ? 'Stromverbrauch und Stromkosten' : kind === 'starts' ? 'Verdichterstarts und Starts pro Tag' : 'Jahresarbeitszahl';
+  const caption = kind === 'energy' ? `${nf.format(maxPrimary / 1.15)} kWh Verbrauch` : kind === 'starts' ? `${nf.format(maxPrimary / 1.15)} Starts im Intervall` : `JAZ ${nf.format(maxPrimary / 1.15)}`;
+  const legend = hasGaps ? '<span class="gap-key">Datenlücke</span>' : '';
+  container.innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="${title}">${bands}${guides}${bars}${line}${dots}${labels}</svg>${legend}<div class="chart-touch" aria-live="polite">${primary.length ? caption : 'Keine JAZ berechenbar'}</div>`;
+  container.querySelectorAll('circle').forEach((dot) => {
+    const title = dot.querySelector('title')?.textContent ?? '';
+    const output = container.querySelector('.chart-touch');
+    dot.addEventListener('pointerenter', () => { output.textContent = title; });
+    dot.addEventListener('focus', () => { output.textContent = title; });
+    dot.addEventListener('click', () => { output.textContent = title; });
+  });
+}
+
+function renderMetricStatus(id, metric) {
+  const light = $(`#${id}-light`);
+  const trend = $(`#${id}-trend`);
+  const reason = $(`#${id}-reason`);
+  if (!metric) return;
+  light.className = `traffic-light ${metric.trafficLight?.level ?? 'neutral'}`;
+  light.textContent = metric.trafficLight?.label ?? 'Neutral';
+  light.title = metric.trafficLight?.reason ?? '';
+  if (reason) reason.textContent = metric.trafficLight?.reason ?? '';
+  trend.textContent = metric.trend?.label ?? 'Kein Vorzeitraum';
+}
+
+function renderSummary(data) {
+  $('#defrost-count').textContent = data.operatingMode || data.defrostCount
+    ? `Abtauvorgänge im Zeitraum: ${data.defrostCount}` : '';
+  state.summary = data;
+  renderDataGaps(data.dataGaps);
+  $('#consumption-kpi').textContent = `${nf.format(data.consumptionKwh)} kWh`;
+  $('#consumption-method').textContent = `${data.consumptionMethod} · für den gewählten Zeitraum`;
+  $('#cost-kpi').textContent = money.format(data.electricityCost);
+  $('#jaz-kpi').textContent = data.jaz == null ? '–' : nf.format(data.jaz);
+  $('#heat-kpi').textContent = `Wärmemenge ${nf.format(data.heatEnergyKwh)} kWh`;
+  $('#heat-value-kpi').textContent = `${nf.format(data.heatEnergyKwh)} kWh`;
+  $('#heat-method').textContent = `${data.heatMethod} · Wärmemengenzähler`;
+  const heatBenchmark = data.metrics?.heatEnergyKwh?.benchmark;
+  const heatHeatingBenchmark = data.metrics?.heatHeatingKwh?.benchmark;
+  const heatHotWaterBenchmark = data.metrics?.heatHotWaterKwh?.benchmark;
+  const electricityBenchmark = data.metrics?.consumptionKwh?.benchmark;
+  const insufficientCoverage = data.measurementCoverage?.sufficient === false;
+  $('#consumption-target').textContent = insufficientCoverage
+    ? 'Noch zu wenig Messzeit im gewählten Zeitraum'
+    : electricityBenchmark?.percentOfTarget == null
+    ? 'Kein KfW-55-Stromsoll für diesen Zeitraum'
+    : `${nf.format(electricityBenchmark.percentOfTarget)} % vom KfW-55-Soll · ${nf.format(electricityBenchmark.actualKwh)} / ${nf.format(electricityBenchmark.targetKwh)} kWh`;
+  $('#heat-target').textContent = insufficientCoverage
+    ? 'Noch zu wenig Messzeit im gewählten Zeitraum'
+    : heatBenchmark?.percentOfTarget == null
+    ? 'Kein KfW-55-Wärmesoll für diesen Zeitraum'
+    : `${nf.format(heatBenchmark.percentOfTarget)} % vom KfW-55-Soll · ${nf.format(heatBenchmark.actualKwh)} / ${nf.format(heatBenchmark.targetKwh)} kWh Wärme`;
+  $('#heat-heating-kpi').textContent = data.heatHeatingAvailable
+    ? `${nf.format(data.heatHeatingKwh)} kWh` : '–';
+  $('#heat-heating-target').textContent = insufficientCoverage
+    ? 'Noch zu wenig Messzeit im gewählten Zeitraum'
+    : heatHeatingBenchmark?.percentOfTarget == null
+      ? 'Kein Wärmemengenzähler für Heizen verfügbar'
+      : `${nf.format(heatHeatingBenchmark.percentOfTarget)} % vom KfW-55-Soll · ${nf.format(heatHeatingBenchmark.actualKwh)} / ${nf.format(heatHeatingBenchmark.targetKwh)} kWh`;
+  $('#heat-hot-water-kpi').textContent = data.heatHotWaterAvailable
+    ? `${nf.format(data.heatHotWaterKwh)} kWh` : '–';
+  $('#heat-hot-water-target').textContent = insufficientCoverage
+    ? 'Noch zu wenig Messzeit im gewählten Zeitraum'
+    : heatHotWaterBenchmark?.percentOfTarget == null
+      ? 'Kein Wärmemengenzähler für Warmwasser verfügbar'
+      : `${nf.format(heatHotWaterBenchmark.percentOfTarget)} % vom KfW-55-Soll · ${nf.format(heatHotWaterBenchmark.actualKwh)} / ${nf.format(heatHotWaterBenchmark.targetKwh)} kWh`;
+  const kfw = data.kfw55;
+  if (kfw) {
+    $('#kfw-profile-name').textContent = data.buildingProfile?.name ?? 'Gebäudeprofil';
+    const heatPart = (actual, percent, target) => `${nf.format(target)} kWh Soll (Ist ${actual == null ? '–' : nf.format(actual)}${percent == null ? '' : ` · ${nf.format(percent)} %`})`;
+    $('#kfw-period-targets').textContent = `Soll Zeitraum: Heizen ${heatPart(kfw.actualHeatHeatingKwh, kfw.heatHeatingPercentOfTarget, kfw.seasonalTargets.heatHeatingKwh)} · Warmwasser ${heatPart(kfw.actualHeatHotWaterKwh, kfw.heatHotWaterPercentOfTarget, kfw.seasonalTargets.hotWaterKwh)} · Gesamt ${nf.format(kfw.seasonalTargets.heatTotalKwh)} kWh Wärme · ${nf.format(kfw.seasonalTargets.electricityWpKwh)} kWh WP-Strom`;
+    $('#kfw-annualized').textContent = kfw.annualizedWpKwhPerM2 == null
+      ? 'Jahreshochrechnung nicht verfügbar.'
+      : `Hochrechnung ${nf.format(kfw.annualizedWpKwhPerM2)} kWh/(m²·a) WP-Strom · Nachweis ${nf.format(kfw.referenceWpKwhPerM2)} WP / ${nf.format(kfw.referenceTotalEnergyKwhPerM2)} gesamt inkl. Hilfsenergie.`;
+  }
+  $('#starts-kpi').textContent = `${nf.format(data.compressorStarts)}`;
+  $('#starts-method').textContent = `${data.compressorStartsMethod} · ${nf.format(data.startsPerDay)} Starts/Tag`;
+  $('#runtime-kpi').textContent = data.averageRunTimeMinutes == null ? '–' : `${nf.format(data.averageRunTimeMinutes)} min`;
+  $('#runtime-method').textContent = data.compressorRunTimeMethod;
+  renderMetricStatus('consumption', data.metrics?.consumptionKwh);
+  renderMetricStatus('cost', data.metrics?.electricityCost);
+  renderMetricStatus('jaz', data.metrics?.jaz);
+  renderMetricStatus('heat', data.metrics?.heatEnergyKwh);
+  renderMetricStatus('heat-heating', data.metrics?.heatHeatingKwh);
+  renderMetricStatus('heat-hot-water', data.metrics?.heatHotWaterKwh);
+  renderMetricStatus('starts', data.metrics?.startsPerDay);
+  renderMetricStatus('runtime', data.metrics?.averageRunTimeMinutes);
+  const live = data.liveMetrics ?? {};
+  const renderLive = (id, metric) => {
+    $(`#${id}-value`).textContent = metric?.value == null ? '–' : formatValue(metric.value, metric.unit);
+    renderMetricStatus(id, metric);
+  };
+  renderLive('supply', live.supplyTemperature);
+  renderLive('flow-rate', live.flowRate);
+  renderLive('water-pressure', live.waterPressure);
+  renderLive('spread', live.spread);
+  renderLive('heater', live.heaterPowerKw);
+  renderLive('frequency', live.compressorFrequencyHz);
+  const powerMetric = live.electricalPowerKw;
+  if (powerMetric) {
+    $('#live-power-light').className = `traffic-light ${powerMetric.trafficLight?.level ?? 'neutral'}`;
+    $('#live-power-light').textContent = powerMetric.trafficLight?.label ?? 'Neutral';
+    $('#live-power-light').title = powerMetric.trafficLight?.reason ?? '';
+    $('#live-power-reason').textContent = powerMetric.trafficLight?.reason ?? '';
+    $('#live-power-trend').textContent = powerMetric.trend?.label ?? 'Kein Vorzeitraum';
+  }
+  renderChart($('#energy-chart'), data.series, 'energy');
+  renderChart($('#jaz-chart'), data.series, 'jaz');
+  renderChart($('#starts-chart'), data.series, 'starts');
+}
+
+function renderHeatingCurve(data) {
+  $('#heating-curve-source').textContent = data.weather?.location
+    ? `${data.weather.source} · ${data.weather.location}` : data.weather?.source ?? 'Heizkurve';
+  const width = 720;
+  const height = 260;
+  const pad = { left: 48, right: 20, top: 16, bottom: 34 };
+  const plotWidth = width - pad.left - pad.right;
+  const plotHeight = height - pad.top - pad.bottom;
+  const x = (value) => pad.left + (value + 15) / 35 * plotWidth;
+  const y = (value) => pad.top + (60 - value) / 45 * plotHeight;
+  const grid = [20, 30, 40, 50, 60].map((temp) => `<line class="curve-grid" x1="${pad.left}" x2="${width - pad.right}" y1="${y(temp)}" y2="${y(temp)}"/><text class="curve-label" x="${pad.left - 8}" y="${y(temp) + 4}" text-anchor="end">${temp}°</text>`).join('');
+  const xLabels = [-15, -10, -5, 0, 5, 10, 15, 20].map((temp) => `<text class="curve-label" x="${x(temp)}" y="${height - 10}" text-anchor="middle">${temp}°</text>`).join('');
+  const curve = data.theoreticalCurve ?? [];
+  const curvePath = curve.length
+    ? `<path class="curve-theory" d="${curve.map((point, index) => `${index ? 'L' : 'M'} ${x(point.outdoorC).toFixed(1)} ${y(point.flowC).toFixed(1)}`).join(' ')}"/>`
+    : '';
+  const design = Number.isFinite(data.designFlowC)
+    ? `<line class="curve-design" x1="${pad.left}" x2="${width - pad.right}" y1="${y(data.designFlowC)}" y2="${y(data.designFlowC)}"><title>KfW-55 FBH-Auslegung ${nf.format(data.designFlowC)} °C</title></line>` : '';
+  const points = (data.measuredPoints ?? []).map((point) => {
+    const sunny = (point.solarWm2 ?? 0) >= 150;
+    const title = `${nf.format(point.outdoorC)} °C außen · ${nf.format(point.supplyC)} °C Vorlauf · ${nf.format(point.frequencyHz)} Hz${sunny ? ` · Sonne ${nf.format(point.solarWm2)} W/m²` : ''}`;
+    return `<circle class="curve-measured${sunny ? ' sunny' : ''}" cx="${x(point.outdoorC)}" cy="${y(point.supplyC)}" r="4"><title>${title}</title></circle>`;
+  }).join('');
+  $('#heating-curve-chart').innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Wolf-Heizkurve im Vergleich zu Messpunkten nach Außentemperatur">${grid}<line class="curve-axis" x1="${pad.left}" x2="${width - pad.right}" y1="${height - pad.bottom}" y2="${height - pad.bottom}"/>${design}${curvePath}${points}${xLabels}</svg><div class="curve-legend"><span><i></i>Wolf-Sollkurve</span><span><i class="design-key"></i>FBH-Auslegung</span><span><i class="point-key"></i>Messpunkt</span><span><i class="sun-key"></i>Messpunkt bei Sonne</span></div>`;
+  const parameterLabels = [
+    ['startOutdoorC', 'Startpunkt'],
+    ['normOutdoorC', 'Normaußen'],
+    ['normFlowC', 'Vorlauf Kurve'],
+    ['minFlowC', 'TK-min'],
+    ['maxFlowC', 'TV-max'],
+    ['hysteresisK', 'WP011 Heizen'],
+    ['hotWaterHysteresisK', 'WP020 Warmwasser']
+  ];
+  $('#heating-curve-parameters').replaceChildren(...parameterLabels.map(([key, label]) => {
+    const item = data.parameters?.[key];
+    const chip = document.createElement('span');
+    chip.className = 'curve-chip';
+    const strong = document.createElement('strong');
+    strong.textContent = label;
+    chip.append(strong, item ? `${nf.format(item.value)} ${key.endsWith('K') ? 'K' : item.unit || '°C'}` : '–');
+    return chip;
+  }));
+  const weather = data.weather ?? {};
+  const wolf = weather.wolfOutdoorAverageC;
+  const openMeteo = weather.openMeteoOutdoorAverageC;
+  const difference = Number.isFinite(wolf) && Number.isFinite(openMeteo)
+    ? ` · Wolf/Open-Meteo-Abweichung ${nf.format(wolf - openMeteo)} °C` : '';
+  const solar = weather.meanShortwaveRadiationWm2 == null
+    ? 'Keine Strahlungsdaten für den Zeitraum.'
+    : `Solarstrahlung im Mittel ${nf.format(weather.meanShortwaveRadiationWm2)} W/m² · ${nf.format(weather.sunshineHours)} Sonnenstunden`;
+  $('#heating-curve-weather').textContent = `Außenmittel Wolf ${wolf == null ? '–' : `${nf.format(wolf)} °C`} · Open-Meteo ${openMeteo == null ? '–' : `${nf.format(openMeteo)} °C`}${difference} · ${solar}${weather.error ? ` · Wetterfehler: ${weather.error}` : ''}`;
+  const hints = data.recommendations ?? [];
+  $('#heating-curve-hints').replaceChildren(...hints.map((hint) => {
+    const node = document.createElement('div');
+    node.className = `curve-hint ${hint.level ?? 'neutral'}`;
+    node.textContent = hint.text;
+    return node;
+  }));
+  if (!hints.length) {
+    const empty = document.createElement('div');
+    empty.className = 'curve-hint neutral';
+    empty.textContent = 'Noch keine Heizkurven-Hinweise verfügbar.';
+    $('#heating-curve-hints').replaceChildren(empty);
+  }
+}
+
+function formatValue(value, unit) {
+  if (value == null) return '–';
+  const number = typeof value === 'number' ? nf.format(value) : String(value);
+  return `${number}${unit ? ` ${unit}` : ''}`;
+}
+
+function renderReadings() {
+  const query = $('#search-values').value.trim().toLocaleLowerCase('de-DE');
+  const visible = state.parameters.filter((parameter) =>
+    `${parameter.name} ${parameter.unit ?? ''} ${parameter.tab ?? ''} ${parameter.device ?? ''}`.toLocaleLowerCase('de-DE').includes(query));
+  const groups = new Map();
+  for (const parameter of visible) {
+    const group = parameter.tab || parameter.device || 'Weitere Werte';
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(parameter);
+  }
+  if (!groups.size) {
+    $('#readings').innerHTML = '<p class="empty-state">Keine passenden Werte gefunden.</p>';
+    return;
+  }
+  $('#readings').innerHTML = [...groups].map(([title, items]) => `<details class="reading-group" open><summary>${title}<span>${items.length}</span></summary><div class="reading-grid">${items.map((item) => `<article class="reading-item"><span>${item.name}</span><strong>${formatValue(item.value, item.unit)}</strong><small>${item.sampledAt ? new Date(item.sampledAt).toLocaleString('de-DE') : 'Noch kein Messwert'}</small></article>`).join('')}</div></details>`).join('');
+}
+
+function renderLivePower() {
+  const match = state.parameters.find((item) => /leistungsaufnahme|stromleistung|aufnahmeleistung/i.test(item.name));
+  const container = $('#live-power');
+  if (!match) {
+    container.querySelector('strong').textContent = '–';
+    return;
+  }
+  container.querySelector('strong').textContent = `${formatValue(match.value, match.unit)}`;
+  container.querySelector('span > small').textContent = 'Elektrische Momentanleistung';
+}
+
+async function loadSummary() {
+  try {
+    const [summary, heatingCurve] = await Promise.all([
+      api(`/api/summary?${paramsQuery()}`),
+      api(`/api/heating-curve?${paramsQuery()}`)
+    ]);
+    renderSummary(summary);
+    renderHeatingCurve(heatingCurve);
+    $('#export-link').href = `/api/export.csv?${paramsQuery()}`;
+    $('#settings-export').href = `/api/export.csv?${paramsQuery()}`;
+  } catch (error) { showToast(error.message); }
+}
+
+async function loadAll() {
+  try {
+    const [status, parameters, settings, liveConfig, profileResponse] = await Promise.all([
+      api('/api/status'), api('/api/parameters'), api('/api/settings'), api('/api/live/config'), api('/api/building-profile')
+    ]);
+    state.status = status;
+    const badge = $('#operating-mode');
+    const warning = status.faultCode > 0 || status.operatingMode?.isLowFlow;
+    badge.textContent = [status.operatingMode?.label, status.faultCode > 0 ? `Störcode ${status.faultCode}` : null]
+      .filter(Boolean).join(' · ');
+    badge.hidden = !badge.textContent;
+    badge.className = `traffic-light ${warning ? 'bad' : 'neutral'}`;
+    state.parameters = parameters;
+    state.price = settings.electricityPriceCents;
+    state.buildingProfile = profileResponse.profile;
+    if (!state.profileLoaded) {
+      renderProfileForm(profileResponse.profile);
+      state.profileLoaded = true;
+    }
+    if (!state.liveConfigLoaded) {
+      $('#connection-mode').value = liveConfig.mode;
+      $('#system-id').value = liveConfig.systemId ?? '';
+      $('#expert-enabled').checked = liveConfig.expertEnabled;
+      $('#wolf-password').value = '';
+      $('#expert-pin').value = '';
+      $('#expert-pin').placeholder = liveConfig.expertPinConfigured ? '•••• (leer = gespeicherte PIN)' : '1111';
+      $('#saved-credential-state').textContent = liveConfig.passwordConfigured
+        ? `Zugangsdaten gespeichert: ${liveConfig.usernameMask} · Passwort ${liveConfig.passwordMask}`
+        : 'Noch keine gespeicherten Zugangsdaten.';
+      state.liveConfigLoaded = true;
+    }
+
+    const demo = status.mode === 'demo';
+    $('#mode-badge').textContent = demo ? 'Demo' : 'Live';
+    $('#mode-badge').className = `mode-badge ${demo ? 'demo' : 'live'}`;
+    $('#status-line').textContent = status.latestSampleAt
+      ? `Letzter Abruf ${new Date(status.latestSampleAt).toLocaleString('de-DE')} · ${status.collector?.message ?? (demo ? 'Demo-Daten' : 'Collector aktiv')}`
+      : status.collector?.message ?? 'Warte auf den ersten Abruf.';
+    $('#footer-status').textContent = `Datenbank: ${status.database} · ${demo ? 'Demo-Modus' : 'Live-Modus'}`;
+    $('#settings-status').textContent = `${status.collector?.status ?? 'wird gestartet'}${status.collector?.message ? ` · ${status.collector.message}` : ''}`;
+    const size = nf.format(status.databaseSizeBytes / 1000000);
+    $('#settings-database').textContent = `Datenbank: ${status.database} (${size} MB)${status.changeOnly ? ' · Change-Only aktiv' : ''} · letzter Abruf: ${status.latestSampleAt ? new Date(status.latestSampleAt).toLocaleString('de-DE') : 'noch keiner'}`;
+    $('#price-input').value = state.price;
+    const savedWeatherLocation = settings.weatherLocation?.label;
+    $('#weather-location-state').textContent = savedWeatherLocation
+      ? `Gespeicherter Standort: ${savedWeatherLocation}` : 'Kein Wetter-Standort gespeichert.';
+    renderReadings();
+    renderLivePower();
+    $('#export-link').href = `/api/export.csv?${paramsQuery()}`;
+    await loadSummary();
+  } catch (error) {
+    $('#status-line').textContent = `Server nicht erreichbar: ${error.message}`;
+    $('#mode-badge').textContent = 'Offline';
+    showToast(error.message);
+  }
+}
+
+let toastTimer;
+function showToast(message) {
+  const toast = $('#toast');
+  toast.textContent = message;
+  toast.classList.add('visible');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.remove('visible'), 3200);
+}
+
+$('#range-quick').addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-range]');
+  if (button) setRange(button.dataset.range);
+});
+$('#apply-range').addEventListener('click', () => {
+  if (!$('#date-from').value || !$('#date-to').value || $('#date-from').value > $('#date-to').value) {
+    showToast('Bitte einen gültigen Zeitraum auswählen.');
+    return;
+  }
+  state.from = $('#date-from').value;
+  state.to = $('#date-to').value;
+  document.querySelectorAll('#range-quick button').forEach((button) => button.classList.remove('active'));
+  loadSummary();
+});
+$('#search-values').addEventListener('input', renderReadings);
+$('#refresh-button').addEventListener('click', async () => {
+  $('#refresh-button').classList.add('spinning');
+  try {
+    if (state.status?.mode !== 'demo') await api('/api/collect', { method: 'POST' });
+    await loadAll();
+  } catch (error) { showToast(error.message); }
+  finally { $('#refresh-button').classList.remove('spinning'); }
+});
+$('#settings-button').addEventListener('click', () => $('#settings-dialog').showModal());
+$('#close-settings').addEventListener('click', () => $('#settings-dialog').close());
+$('#cancel-settings').addEventListener('click', () => $('#settings-dialog').close());
+$('#settings-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  try {
+    const result = await api('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ electricityPriceCents: Number($('#price-input').value) })
+    });
+    state.price = result.electricityPriceCents;
+    $('#settings-dialog').close();
+    await loadSummary();
+    showToast('Strompreis gespeichert.');
+  } catch (error) { showToast(error.message); }
+});
+
+$('#save-profile').addEventListener('click', async () => {
+  try {
+    const result = await api('/api/building-profile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profile: readProfileForm() })
+    });
+    state.buildingProfile = result.profile;
+    renderProfileForm(result.profile);
+    $('#profile-diagnosis').textContent = 'Gebäudeprofil lokal gespeichert.';
+    await loadSummary();
+    showToast('Gebäudeprofil gespeichert.');
+  } catch (error) {
+    $('#profile-diagnosis').textContent = error.message;
+    showToast(error.message);
+  }
+});
+
+$('#reset-profile').addEventListener('click', async () => {
+  try {
+    const result = await api('/api/building-profile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reset: true })
+    });
+    state.buildingProfile = result.profile;
+    renderProfileForm(result.profile);
+    $('#profile-diagnosis').textContent = 'KfW-55-Standardwerte wiederhergestellt.';
+    await loadSummary();
+    showToast('KfW-55-Standard wiederhergestellt.');
+  } catch (error) {
+    $('#profile-diagnosis').textContent = error.message;
+    showToast(error.message);
+  }
+});
+
+$('#toggle-wolf-password').addEventListener('click', () => {
+  const password = $('#wolf-password');
+  const button = $('#toggle-wolf-password');
+  const reveal = password.type === 'password';
+  password.type = reveal ? 'text' : 'password';
+  button.textContent = reveal ? 'Verbergen' : 'Anzeigen';
+  button.setAttribute('aria-pressed', String(reveal));
+  button.setAttribute('aria-label', reveal ? 'Passwort verbergen' : 'Passwort anzeigen');
+});
+
+$('#save-weather-location').addEventListener('click', async () => {
+  const diagnosis = $('#weather-location-diagnosis');
+  const city = $('#weather-city').value.trim();
+  const latitude = $('#weather-latitude').value;
+  const longitude = $('#weather-longitude').value;
+  if (!city && (!latitude || !longitude)) {
+    diagnosis.textContent = 'Ort/PLZ oder beide Koordinaten eingeben.';
+    return;
+  }
+  try {
+    const payload = city ? { city } : { latitude: Number(latitude), longitude: Number(longitude) };
+    const result = await api('/api/weather-location', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    $('#weather-location-state').textContent = `Gespeicherter Standort: ${result.location.label}`;
+    diagnosis.textContent = 'Standort lokal gespeichert. Wetterdaten werden für den gewählten Zeitraum geladen.';
+    await loadSummary();
+  } catch (error) {
+    diagnosis.textContent = error.message;
+  }
+});
+
+$('#clear-weather-location').addEventListener('click', async () => {
+  const diagnosis = $('#weather-location-diagnosis');
+  try {
+    await api('/api/weather-location', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clear: true })
+    });
+    $('#weather-location-state').textContent = 'Kein Wetter-Standort gespeichert.';
+    $('#weather-city').value = '';
+    $('#weather-latitude').value = '';
+    $('#weather-longitude').value = '';
+    diagnosis.textContent = 'Standort und Wetterabruf deaktiviert.';
+    await loadSummary();
+  } catch (error) {
+    diagnosis.textContent = error.message;
+  }
+});
+
+$('#live-test').addEventListener('click', async () => {
+  const button = $('#live-test');
+  const diagnosis = $('#live-diagnosis');
+  button.disabled = true;
+  button.textContent = 'Verbindung wird geprüft …';
+  diagnosis.className = 'connection-diagnosis visible';
+  diagnosis.textContent = 'Wolf Smartset wird kontaktiert. Je nach Anmeldung kann dies einige Sekunden dauern.';
+  try {
+    const response = await fetch('/api/live/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: $('#connection-mode').value,
+        username: $('#wolf-username').value,
+        password: $('#wolf-password').value,
+        expertPin: $('#expert-pin').value,
+        expertEnabled: $('#expert-enabled').checked,
+        systemId: $('#system-id').value
+      })
+    });
+    const result = await response.json();
+    if (!response.ok) {
+      const details = [
+        result.phase ? `Phase: ${result.phase}` : '',
+        result.expertLogin ? `Fachmann-Login: ${result.expertLogin}${result.expertLoginMessage ? ` · ${result.expertLoginMessage}` : ''}` : '',
+        ...(result.bundleErrors ?? []),
+        result.rateLimited ? 'Wolf meldet HTTP 429; bitte Backoff abwarten.' : ''
+      ].filter(Boolean);
+      throw new Error([result.error, ...details].filter(Boolean).join('\n'));
+    }
+    diagnosis.className = 'connection-diagnosis visible success';
+    diagnosis.textContent = result.mode === 'demo' ? result.message
+      : `${result.message}\nAnlage: ${result.system} (${result.systemId}) · ${result.systemsFound} gefunden\nParameter: ${result.parametersFound} · Werte: ${result.valuesReceived} · Bundles: ${result.bundlesRead}\nFachmann-Login: ${result.expertLogin === 'success' ? 'bestätigt' : result.expertLogin}`;
+    if (result.mode !== 'demo') {
+      const details = [
+        result.expertLoginMessage ? `Fachmann-Login: ${result.expertLoginMessage}` : '',
+        ...(result.bundleErrors ?? []),
+        result.localizationError
+      ].filter(Boolean);
+      if (details.length) diagnosis.textContent += `\n${details.join('\n')}`;
+    }
+    $('#connection-mode').value = result.mode;
+    if (result.usernameMask) {
+      $('#saved-credential-state').textContent = `Zugangsdaten gespeichert: ${result.usernameMask} · Passwort ••••••`;
+      $('#wolf-password').value = '';
+      $('#expert-pin').value = '';
+      $('#wolf-password').type = 'password';
+      $('#toggle-wolf-password').textContent = 'Anzeigen';
+      $('#toggle-wolf-password').setAttribute('aria-pressed', 'false');
+      $('#toggle-wolf-password').setAttribute('aria-label', 'Passwort anzeigen');
+    }
+    await loadAll();
+    showToast(result.mode === 'demo' ? 'Demo-Modus aktiviert.' : 'Wolf Smartset Live-Verbindung hergestellt.');
+  } catch (error) {
+    diagnosis.className = 'connection-diagnosis visible error';
+    diagnosis.textContent = error.message;
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Verbindung testen & Live-Abruf starten';
+  }
+});
+
+setRange('30');
+loadAll();
+setInterval(loadAll, 60000);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch((error) => console.error('Service Worker:', error));

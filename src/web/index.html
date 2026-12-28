@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#f4f3ee" />
+    <meta name="description" content="Wolf Wärmepumpe: Stromverbrauch, Wärmemenge, JAZ und Stromkosten im Blick." />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/icon-180.png" />
+    <title>Wolfmon · Wärmepumpen-Monitor</title>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <a class="brand" href="/" aria-label="Wolfmon Startseite">
+          <span class="brand-mark" aria-hidden="true">W</span>
+          <span><strong>Wolfmon</strong><small>Wärmepumpen-Monitor</small></span>
+        </a>
+        <div class="top-actions">
+          <span id="mode-badge" class="mode-badge">Verbinde …</span>
+          <button id="refresh-button" class="icon-button" aria-label="Daten aktualisieren" title="Daten aktualisieren">↻</button>
+          <button id="settings-button" class="icon-button" aria-label="Einstellungen" title="Einstellungen">⚙</button>
+        </div>
+      </header>
+
+      <main>
+        <section class="intro">
+          <div>
+            <p class="eyebrow">DEIN ENERGIEBLICK</p>
+            <h1>Wärmepumpe im Überblick</h1>
+            <p id="status-line" class="subhead">Deine Anlagendaten werden geladen.</p>
+            <div class="operating-info" role="status">
+              <span id="operating-mode" hidden></span>
+              <span id="defrost-count"></span>
+            </div>
+          </div>
+          <div id="live-power" class="live-power">
+            <span class="live-dot"></span>
+            <span><small>Momentanaufnahme</small><strong>–</strong><span id="live-power-light" class="traffic-light neutral">Wird geladen</span><small id="live-power-reason" class="metric-reason"></small><small id="live-power-trend" class="trend-label">Kein Vorzeitraum</small></span>
+          </div>
+        </section>
+
+        <section class="range-panel" aria-label="Auswertungszeitraum">
+          <div class="range-quick" id="range-quick">
+            <button data-range="today">Heute</button>
+            <button data-range="7">7 Tage</button>
+            <button data-range="30" class="active">30 Tage</button>
+            <button data-range="month">Monat</button>
+            <button data-range="year">Jahr</button>
+            <button data-range="all">Gesamt</button>
+          </div>
+          <div class="date-range">
+            <label>Von <input id="date-from" type="date" /></label>
+            <span aria-hidden="true">–</span>
+            <label>Bis <input id="date-to" type="date" /></label>
+            <button id="apply-range" class="quiet-button">Anwenden</button>
+          </div>
+        </section>
+
+        <aside id="gap-warning" role="status" hidden>
+          <strong id="gap-count"></strong>
+          <div id="gap-duration"></div>
+          <ul id="gap-recent"></ul>
+          <details id="gap-history"><summary>Ältere Datenlücken anzeigen</summary><ul></ul></details>
+          <small>Integrierter Stromverbrauch und JAZ können unvollständig sein. Wärme- und Startzähler laufen in der Wärmepumpe weiter.</small>
+        </aside>
+
+        <section class="kpi-grid" aria-label="Kennzahlen">
+          <article class="kpi-card">
+            <span class="kpi-icon orange">↗</span>
+            <span class="kpi-label">Stromverbrauch</span>
+            <strong id="consumption-kpi">–</strong>
+            <small id="consumption-method">kWh · Messwert wird geladen</small>
+            <small id="consumption-target" class="kfw-benchmark">KfW-55-Soll wird geladen</small>
+            <span id="consumption-light" class="traffic-light neutral">Neutral</span>
+            <small id="consumption-trend" class="trend-label">Kein Vorzeitraum</small>
+          </article>
+          <article class="kpi-card">
+            <span class="kpi-icon green">€</span>
+            <span class="kpi-label">Stromkosten</span>
+            <strong id="cost-kpi">–</strong>
+            <small>für den gewählten Zeitraum</small>
+            <span id="cost-light" class="traffic-light neutral">Neutral</span>
+            <small id="cost-trend" class="trend-label">Kein Vorzeitraum</small>
+          </article>
+          <article class="kpi-card jaz-card">
+            <span class="kpi-icon blue">✳</span>
+            <span class="kpi-label">Jahresarbeitszahl</span>
+            <strong id="jaz-kpi">–</strong>
+            <small id="heat-kpi">Wärmemenge – kWh</small>
+            <span id="jaz-light" class="traffic-light neutral">Neutral</span>
+            <small id="jaz-trend" class="trend-label">Kein Vorzeitraum</small>
+          </article>
+          <article class="kpi-card">
+            <span class="kpi-icon violet">⌁</span>
+            <span class="kpi-label">Wärmemenge</span>
+            <strong id="heat-value-kpi">–</strong>
+            <small id="heat-method">kWh · Zähler wird geladen</small>
+            <small id="heat-target" class="kfw-benchmark">KfW-55-Soll wird geladen</small>
+            <span id="heat-light" class="traffic-light neutral">Neutral</span>
+            <small id="heat-trend" class="trend-label">Kein Vorzeitraum</small>
+          </article>
+          <article class="kpi-card">
+            <span class="kpi-icon blue">⌂</span>
+            <span class="kpi-label">Wärme Heizen</span>
+            <strong id="heat-heating-kpi">–</strong>
+            <small id="heat-heating-target" class="kfw-benchmark">KfW-55-Soll wird geladen</small>
+            <span id="heat-heating-light" class="traffic-light neutral">Neutral</span>
+            <small id="heat-heating-trend" class="trend-label">Kein Vorzeitraum</small>
+          </article>
+          <article class="kpi-card">
+            <span class="kpi-icon orange">◉</span>
+            <span class="kpi-label">Wärme Warmwasser</span>
+            <strong id="heat-hot-water-kpi">–</strong>
+            <small id="heat-hot-water-target" class="kfw-benchmark">KfW-55-Soll wird geladen</small>
+            <span id="heat-hot-water-light" class="traffic-light neutral">Neutral</span>
+            <small id="heat-hot-water-trend" class="trend-label">Kein Vorzeitraum</small>
+          </article>
+          <article class="kpi-card">
+            <span class="kpi-icon orange">↻</span>
+            <span class="kpi-label">Verdichterstarts</span>
+            <strong id="starts-kpi">–</strong>
+            <small id="starts-method">Takten im Zeitraum</small>
+            <span id="starts-light" class="traffic-light neutral">Neutral</span>
+            <small id="starts-trend" class="trend-label">Kein Vorzeitraum</small>
+          </article>
+          <article class="kpi-card">
+            <span class="kpi-icon violet">◷</span>
+            <span class="kpi-label">Ø Laufzeit pro Start</span>
+            <strong id="runtime-kpi">–</strong>
+            <small id="runtime-method">aus Betriebsstunden oder Frequenz</small>
+            <span id="runtime-light" class="traffic-light neutral">Neutral</span>
+            <small id="runtime-trend" class="trend-label">Kein Vorzeitraum</small>
+          </article>
+        </section>
+
+        <section class="kfw-summary" aria-label="KfW-55 Sollvergleich">
+          <div><strong id="kfw-profile-name">KfW-55-Gebäudeprofil</strong><span id="kfw-period-targets">Saisonale Sollwerte werden berechnet …</span></div>
+          <small id="kfw-annualized">Jahreshochrechnung und Flächenkennwerte werden geladen.</small>
+        </section>
+
+        <section class="live-metrics" aria-label="Live-Bewertung">
+          <article class="live-metric-card"><span>Vorlauftemperatur</span><strong id="supply-value">–</strong><span id="supply-light" class="traffic-light neutral">Neutral</span><small id="supply-reason" class="metric-reason"></small><small id="supply-trend" class="trend-label">Kein Vorzeitraum</small></article>
+          <article class="live-metric-card"><span>Durchfluss</span><strong id="flow-rate-value">–</strong><span id="flow-rate-light" class="traffic-light neutral">Neutral</span><small id="flow-rate-reason" class="metric-reason"></small><small id="flow-rate-trend" class="trend-label">Kein Vorzeitraum</small></article>
+          <article class="live-metric-card"><span>Wasserdruck (Heizkreis)</span><strong id="water-pressure-value">–</strong><span id="water-pressure-light" class="traffic-light neutral">Neutral</span><small id="water-pressure-reason" class="metric-reason"></small><small id="water-pressure-trend" class="trend-label">Kein Vorzeitraum</small></article>
+          <article class="live-metric-card"><span>Spreizung</span><strong id="spread-value">–</strong><span id="spread-light" class="traffic-light neutral">Neutral</span><small id="spread-reason" class="metric-reason"></small><small id="spread-trend" class="trend-label">Kein Vorzeitraum</small></article>
+          <article class="live-metric-card"><span>Heizstab-Leistung</span><strong id="heater-value">–</strong><span id="heater-light" class="traffic-light neutral">Neutral</span><small id="heater-reason" class="metric-reason"></small><small id="heater-trend" class="trend-label">Kein Vorzeitraum</small></article>
+          <article class="live-metric-card"><span>Verdichterfrequenz</span><strong id="frequency-value">–</strong><span id="frequency-light" class="traffic-light neutral">Neutral</span><small id="frequency-reason" class="metric-reason"></small><small id="frequency-trend" class="trend-label">Hz = aktuelle Drehzahl, Starts = Takten</small></article>
+        </section>
+
+        <section class="chart-grid">
+          <article class="panel chart-panel">
+            <div class="panel-heading">
+              <div><p class="eyebrow">ENERGIEKOSTEN</p><h2>Stromverbrauch &amp; Kosten</h2></div>
+              <span class="chart-legend"><i class="legend-bar"></i> kWh <i class="legend-line"></i> €</span>
+            </div>
+            <div id="energy-chart" class="chart-wrap" aria-label="Diagramm Stromverbrauch und Stromkosten"></div>
+          </article>
+          <article class="panel chart-panel">
+            <div class="panel-heading">
+              <div><p class="eyebrow">EFFIZIENZ</p><h2>JAZ im Zeitraum</h2></div>
+              <span class="legend-line jaz-legend"></span>
+            </div>
+            <div id="jaz-chart" class="chart-wrap" aria-label="Diagramm JAZ im Zeitraum"></div>
+          </article>
+          <article class="panel chart-panel">
+            <div class="panel-heading">
+              <div><p class="eyebrow">TAKTUNG</p><h2>Verdichterstarts</h2><small class="setting-help">Hz ist die aktuelle Drehzahl; Starts zeigen das Takten.</small></div>
+              <span class="chart-legend"><i class="legend-bar"></i> Starts <i class="legend-line starts-legend"></i> / Tag</span>
+            </div>
+            <div id="starts-chart" class="chart-wrap" aria-label="Diagramm Verdichterstarts und Starts pro Tag"></div>
+          </article>
+        </section>
+
+        <section class="panel heating-curve-panel" aria-label="Heizkurve und Wetter">
+          <div class="panel-heading">
+            <div><p class="eyebrow">HEIZBETRIEB</p><h2>Heizkurve &amp; Wetter</h2></div>
+            <span id="heating-curve-source" class="mode-badge">Wird geladen</span>
+          </div>
+          <div id="heating-curve-chart" class="heating-curve-chart"><p class="empty-state">Heizkurve wird geladen …</p></div>
+          <div id="heating-curve-parameters" class="curve-chips"></div>
+          <div id="heating-curve-weather" class="curve-weather"></div>
+          <div id="heating-curve-hints" class="curve-hints"></div>
+        </section>
+
+        <section class="panel readings-panel">
+          <div class="panel-heading readings-heading">
+            <div><p class="eyebrow">LIVE &amp; ARCHIV</p><h2>Alle Anlagenwerte</h2></div>
+            <label class="search-box"><span aria-hidden="true">⌕</span><input id="search-values" type="search" placeholder="Werte durchsuchen" autocomplete="off" /></label>
+          </div>
+          <div id="readings" class="readings-content"><p class="empty-state">Werte werden geladen …</p></div>
+        </section>
+      </main>
+
+      <footer><span id="footer-status">Daten bleiben lokal auf deinem Server gespeichert.</span><a id="export-link" href="/api/export.csv">CSV exportieren</a></footer>
+    </div>
+
+    <dialog id="settings-dialog" class="settings-dialog">
+      <form id="settings-form" method="dialog">
+        <div class="dialog-heading"><div><p class="eyebrow">PERSÖNLICH ANPASSEN</p><h2>Einstellungen</h2></div><button type="button" id="close-settings" class="close-button" aria-label="Schließen">×</button></div>
+        <label class="setting-field">Strompreis <span><input id="price-input" type="number" min="0" max="10000" step="0.1" required /> ct/kWh</span></label>
+        <p class="setting-help">Der Preis wird für die Kostenberechnung im ausgewählten Zeitraum verwendet und lokal gespeichert.</p>
+        <section class="connection-settings">
+          <h3>Wolf Smartset Live-Verbindung</h3>
+          <p class="setting-help">Zugangsdaten bleiben lokal in einer geschützten Datei. Passwort wird nie zurückgegeben. Auf HTTP nur direkt am Mac über localhost; fürs WLAN HTTPS verwenden.</p>
+          <label class="setting-field">Modus
+            <select id="connection-mode"><option value="demo">Demo</option><option value="live">Live</option></select>
+          </label>
+          <label class="setting-field">E-Mail / Benutzername<input id="wolf-username" type="text" autocomplete="username" placeholder="E-Mail-Adresse oder Benutzername" /></label>
+          <small id="saved-credential-state" class="setting-help">Noch keine gespeicherten Zugangsdaten.</small>
+          <div class="setting-field">
+            <label for="wolf-password">Passwort</label>
+            <div class="password-input-control">
+              <input id="wolf-password" type="password" autocomplete="current-password" placeholder="Leer lassen, um gespeichertes Passwort zu verwenden" />
+              <button id="toggle-wolf-password" type="button" class="quiet-button" aria-label="Passwort anzeigen" aria-pressed="false">Anzeigen</button>
+            </div>
+          </div>
+          <label class="setting-field">Fachmann-PIN<input id="expert-pin" type="password" value="1111" autocomplete="off" /></label>
+          <label class="setting-field">System-ID<input id="system-id" type="number" min="1" placeholder="Leer = Auto-Discovery" /></label>
+          <label class="expert-toggle"><input id="expert-enabled" type="checkbox" checked /> Fachmann-Login aktivieren</label>
+          <button id="live-test" type="button" class="primary-button">Verbindung testen &amp; Live-Abruf starten</button>
+          <p id="live-diagnosis" class="connection-diagnosis" role="status" aria-live="polite"></p>
+        </section>
+        <section class="building-settings">
+          <h3>Gebäudeprofil &amp; KfW-55-Sollwerte</h3>
+          <p class="setting-help">Anonyme Gebäudekennwerte werden lokal in der aktiven SQLite-Datenbank gespeichert. Das WP-Strom-Soll wird proportional zur saisonalen Wärmeverteilung angesetzt.</p>
+          <label class="setting-field">Profilname<input id="profile-name" type="text" maxlength="120" required /></label>
+          <div class="profile-fields">
+            <label class="setting-field">Nutzfläche<input data-profile-key="areaM2" type="number" min="1" max="100000" step="0.1" required /><span>m²</span></label>
+            <label class="setting-field">Auslegung Vorlauf<input data-profile-key="designFlowC" type="number" min="-10" max="90" step="0.1" required /><span>°C</span></label>
+            <label class="setting-field">Auslegung Rücklauf<input data-profile-key="designReturnC" type="number" min="-10" max="90" step="0.1" required /><span>°C</span></label>
+            <label class="setting-field">Bivalenzpunkt<input data-profile-key="bivalenceTempC" type="number" min="-40" max="30" step="0.1" required /><span>°C</span></label>
+            <label class="setting-field">Jahreswärme Heizung<input data-profile-key="annualHeatHeatingKwh" type="number" min="0" max="10000000" step="1" required /><span>kWh/a</span></label>
+            <label class="setting-field">Jahreswärme Warmwasser<input data-profile-key="annualHeatHotWaterKwh" type="number" min="0" max="10000000" step="1" required /><span>kWh/a</span></label>
+            <label class="setting-field">WP-Strom laut Nachweis<input data-profile-key="annualElectricityWpKwh" type="number" min="0" max="10000000" step="1" required /><span>kWh/a</span></label>
+            <label class="setting-field">Energiebedarf gesamt<input data-profile-key="annualElectricityTotalKwh" type="number" min="0" max="10000000" step="1" required /><span>kWh/a</span></label>
+            <label class="setting-field">DIN-Referenz-JAZ<input data-profile-key="referenceJazDin" type="number" min="0.1" max="10" step="0.01" required /></label>
+            <label class="setting-field">Praxisziel JAZ<input data-profile-key="targetJazGood" type="number" min="0.1" max="10" step="0.1" required /></label>
+          </div>
+          <div class="profile-actions"><button id="reset-profile" type="button" class="quiet-button">KfW-55-Standard wiederherstellen</button><button id="save-profile" type="button" class="primary-button">Gebäudeprofil speichern</button></div>
+          <p id="profile-diagnosis" class="setting-help" role="status" aria-live="polite"></p>
+        </section>
+        <section class="building-settings weather-settings">
+          <h3>Standort (Wetter / Open-Meteo)</h3>
+          <p class="setting-help">Optional. Ort oder Koordinaten werden lokal in SQLite gespeichert. Für Wetterdaten sendet Wolfmon die Koordinaten an Open-Meteo; kein API-Schlüssel erforderlich.</p>
+          <label class="setting-field">Ort oder Postleitzahl<input id="weather-city" type="text" maxlength="120" placeholder="z. B. Ort oder PLZ" autocomplete="off" /></label>
+          <div class="profile-fields">
+            <label class="setting-field">Breitengrad<input id="weather-latitude" type="number" min="-90" max="90" step="0.0001" placeholder="Optional" /></label>
+            <label class="setting-field">Längengrad<input id="weather-longitude" type="number" min="-180" max="180" step="0.0001" placeholder="Optional" /></label>
+          </div>
+          <small id="weather-location-state" class="setting-help">Kein Wetter-Standort gespeichert.</small>
+          <div class="profile-actions">
+            <button id="clear-weather-location" type="button" class="quiet-button">Standort löschen</button>
+            <button id="save-weather-location" type="button" class="primary-button">Standort speichern</button>
+          </div>
+          <p id="weather-location-diagnosis" class="setting-help" role="status" aria-live="polite"></p>
+        </section>
+        <div class="setting-info"><strong>Collector &amp; Daten</strong><p id="settings-status">Status wird geladen …</p><p id="settings-database"></p><a id="settings-export" href="/api/export.csv">Messwerte als CSV exportieren</a></div>
+        <div class="dialog-actions"><button type="button" id="cancel-settings" class="quiet-button">Abbrechen</button><button type="submit" class="primary-button">Speichern</button></div>
+      </form>
+    </dialog>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

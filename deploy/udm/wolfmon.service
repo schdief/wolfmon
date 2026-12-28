@@ -1,0 +1,27 @@
+[Unit]
+Description=Wolfmon Wolf Smartset heat-pump monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=wolfmon
+Group=wolfmon
+WorkingDirectory=/data/wolfmon
+Environment=HOST=0.0.0.0
+Environment=PORT=8787
+EnvironmentFile=-/data/wolfmon/.env
+ExecStart=/data/wolfmon/node/bin/node --max-old-space-size=128 /data/wolfmon/src/server/index.js
+Nice=10
+MemoryHigh=128M
+MemoryMax=192M
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/data/wolfmon/data
+
+[Install]
+WantedBy=multi-user.target
