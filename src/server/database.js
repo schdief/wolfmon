@@ -53,6 +53,20 @@ export function openDatabase(databasePath) {
       message TEXT
     );
     CREATE INDEX IF NOT EXISTS successful_polls ON collector_runs(finished_at) WHERE status = 'ok';
+    CREATE TABLE IF NOT EXISTS room_readings (
+      id INTEGER PRIMARY KEY,
+      source TEXT NOT NULL,
+      room_id TEXT NOT NULL,
+      room_name TEXT NOT NULL,
+      sampled_at TEXT NOT NULL,
+      last_seen_at TEXT NOT NULL,
+      temperature_c REAL,
+      target_temperature_c REAL,
+      humidity_pct REAL,
+      heating_demand_pct REAL,
+      battery_pct REAL
+    );
+    CREATE INDEX IF NOT EXISTS idx_room_readings_room_time ON room_readings(room_id, sampled_at);
     CREATE TABLE IF NOT EXISTS weather_hourly (
       at TEXT NOT NULL,
       latitude REAL NOT NULL,
@@ -190,6 +204,70 @@ export function samplesForAnalytics(db, from, to, { parameterIds } = {}) {
   return rows.sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
+const roomFields = ['temperatureC', 'targetTemperatureC', 'humidityPct', 'heatingDemandPct', 'batteryPct'];
+const roomColumns = `id, source, room_id AS roomId, room_name AS roomName, sampled_at AS sampledAt,
+  last_seen_at AS lastSeenAt, temperature_c AS temperatureC, target_temperature_c AS targetTemperatureC,
+  humidity_pct AS humidityPct, heating_demand_pct AS heatingDemandPct, battery_pct AS batteryPct`;
+
+export function insertRoomReadings(db, readings, at = new Date().toISOString()) {
+  const latest = db.prepare(`SELECT ${roomColumns} FROM room_readings
+    WHERE room_id=? AND source=? ORDER BY sampled_at DESC, id DESC LIMIT 1`);
+  const seen = db.prepare('UPDATE room_readings SET last_seen_at=? WHERE id=?');
+  const insert = db.prepare(`INSERT INTO room_readings (source,room_id,room_name,sampled_at,last_seen_at,
+    temperature_c,target_temperature_c,humidity_pct,heating_demand_pct,battery_pct) VALUES (?,?,?,?,?,?,?,?,?,?)`);
+  transaction(db, () => {
+    for (const room of readings) {
+      const time = room.sampledAt ?? at;
+      const prior = latest.get(room.roomId, room.source);
+      if (prior && time < prior.lastSeenAt) continue;
+      const values = roomFields.map((field) => room[field] === undefined ? prior?.[field] ?? null : room[field]);
+      if (prior && prior.roomName === room.roomName && Date.parse(time) - Date.parse(prior.sampledAt) < 3600000
+        && values.every((value, i) => value === prior[roomFields[i]])) {
+        seen.run(time, prior.id);
+      } else {
+        insert.run(room.source, room.roomId, room.roomName, time, time, ...values);
+      }
+    }
+  });
+}
+
+export function roomsForRange(db, { from, to }) {
+  const ids = db.prepare('SELECT DISTINCT room_id, source FROM room_readings').all();
+  const latest = db.prepare(`SELECT ${roomColumns} FROM room_readings
+    WHERE room_id=? AND source=? ORDER BY sampled_at DESC, id DESC LIMIT 1`);
+  const history = db.prepare(`SELECT ${roomColumns} FROM room_readings WHERE room_id=? AND source=?
+    AND sampled_at BETWEEN ? AND ? ORDER BY sampled_at,id`);
+  const start = Date.parse(from);
+  const end = Math.min(Date.now(), Date.parse(to));
+  const lookback = new Date(start - 7200000).toISOString();
+  return ids.map(({ room_id: id, source }) => {
+    const { lastSeenAt, id: rowId, ...room } = latest.get(id, source);
+    const sums = roomFields.map(() => 0);
+    const weights = roomFields.map(() => 0);
+    // Weight plateaus by time, but never carry a disconnected sensor indefinitely.
+    function add(row, next) {
+      const left = Math.max(start, Date.parse(row.sampledAt));
+      const right = Math.min(end, next, Date.parse(row.lastSeenAt) + 3600000);
+      if (right < left) return;
+      const duration = Math.max(1, right - left);
+      roomFields.forEach((field, i) => {
+        if (row[field] === null) return;
+        sums[i] += row[field] * duration;
+        weights[i] += duration;
+      });
+    }
+    let previous;
+    for (const row of history.iterate(id, source, lookback, to)) {
+      if (previous) add(previous, Date.parse(row.sampledAt));
+      previous = row;
+    }
+    if (previous) add(previous, end);
+    const averages = Object.fromEntries(roomFields.map((field, i) =>
+      [field, weights[i] ? Number((sums[i] / weights[i]).toFixed(2)) : null]));
+    return { ...room, sampledAt: lastSeenAt, averages };
+  });
+}
+
 export function getSetting(db, key, fallback) {
   const result = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
   return result ? result.value : fallback;
@@ -249,6 +327,10 @@ export function storeWeather(db, latitude, longitude, rows) {
       row.sunshineDuration, row.windSpeed, fetchedAt
     );
   });
+}
+
+export function earliestSampleTime(db) {
+  return db.prepare('SELECT MIN(sampled_at) AS value FROM samples').get().value ?? null;
 }
 
 export function latestSampleTime(db) {

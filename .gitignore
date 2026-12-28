@@ -7,6 +7,7 @@ data/
 *.db*
 *.sqlite*
 wolfmon-live-secrets.json
+wolfmon-sensor-secrets.json
 *.pem
 *.key
 id_ed25519*

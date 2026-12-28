@@ -101,6 +101,36 @@ test('integrates power readings when the S0 counter has no positive reading', ()
   assert.ok(result.series.some((point) => point.consumptionKwh > 0));
 });
 
+test('uses one thermal sensor when heat counters are unchanged and waits when no heat is available', () => {
+  const end = '2026-01-01T01:00:00.000Z';
+  const samples = [];
+  for (let minute = 0; minute <= 60; minute++) {
+    const at = new Date(Date.parse(from) + minute * 60000).toISOString();
+    samples.push(row('hz', 'Energiemenge HZ', at, 100, 'kWh'),
+      row('ww', 'Energiemenge WW', at, 50, 'kWh'),
+      row('power', 'Leistungsaufnahme', at, 1, 'kW'),
+      row('secondary', 'Aktuelle Sekundärleistung', at, 5, 'kW'),
+      row('heat', 'Heizleistung', at, 3, 'kW'));
+  }
+  const current = calculateAnalytics(samples, from, end);
+  assert.equal(current.heatEnergyKwh, 3);
+  assert.equal(current.profileHeatEnergyKwh, 3);
+  assert.equal(current.jaz, 3);
+  assert.equal(current.heatMethod, 'integriert (Zähler unverändert)');
+  assert.equal(current.heatHeatingAvailable, false);
+  assert.equal(current.heatHotWaterAvailable, false);
+  assert.equal(current.series[0].heatKwh, 3);
+  assert.equal(current.series[0].jaz, 3);
+  const withoutThermal = samples.filter((r) => !['secondary', 'heat'].includes(r.id));
+  const waiting = calculateAnalytics(withoutThermal, from, end);
+  assert.equal(waiting.jaz, null);
+  assert.equal(waiting.series[0].jaz, null);
+  const compared = compareAnalytics(waiting, waiting, withoutThermal, [], false);
+  assert.equal(compared.metrics.jaz.trafficLight.level, 'neutral');
+  assert.match(compared.metrics.jaz.trafficLight.reason, /Wartet auf Wärmezähler/);
+  assert.match(compared.metrics.heatHeatingKwh.trafficLight.reason, /Zähler noch nicht aktualisiert/);
+});
+
 test('handles null units on Wolf counters, frequency, and power samples', () => {
   const to = '2026-01-01T00:01:00.000Z';
   const samples = [
@@ -162,6 +192,7 @@ test('matches measured Wolf temperatures instead of heating-curve and operating 
   assert.equal(result.kfw55.averageOutdoorTemperatureC, 3);
   assert.equal(result.liveMetrics.supplyTemperature.value, 31.7);
   assert.equal(result.liveMetrics.spread.value, 4);
+  assert.equal(result.liveMetrics.spread.unit, 'K');
 });
 
 test('does not invent energy across outages longer than the configured maximum gap', () => {

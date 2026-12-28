@@ -4,14 +4,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  calculateAnalytics, compareAnalytics, isOperatingParameter, isSummaryParameter, operatingState, resolveRange, restorePollSamples
+  calculateAnalytics, compareAnalytics, cyclingRate, isOperatingParameter, isStartParameter, isSummaryParameter,
+  operatingState, resolveRange, restorePollSamples
 } from './analytics.js';
 import { getBuildingProfile, resetBuildingProfile, saveBuildingProfile } from './building-profile.js';
 import { appConfig, loadEnv } from './config.js';
 import {
   allSamples, collectorStatus, copySettings, deleteSetting, getSetting, insertSamples, latestParameters,
-  latestSampleTime, openDatabase, parameterIdsFor, sampleTimestamps, successfulPolls, samplesForAnalytics, setSetting, storeWeather,
-  upsertParameters, weatherForRange as readWeatherCache
+  earliestSampleTime, latestSampleTime, openDatabase, parameterIdsFor, sampleTimestamps, successfulPolls, samplesForAnalytics, setSetting, storeWeather,
+  roomsForRange, upsertParameters, weatherForRange as readWeatherCache
 } from './database.js';
 import { seedDemoDatabase } from './demo.js';
 import { Collector } from './collector.js';
@@ -19,6 +20,8 @@ import { maskUsername, readLiveCredentials, writeLiveCredentials } from './live-
 import { WolfSmartsetClient } from './wolf-client.js';
 import { analyzeHeatingCurve, isCurveReading, isCurveSetting, makeDemoHeatingCurve } from './heating-curve.js';
 import { fetchOpenMeteoHourly, geocodeLocation, weatherForRange } from './open-meteo.js';
+import { sensorSecrets } from './sensor-secrets.js';
+import { Sensors } from './sensors.js';
 
 loadEnv();
 const config = appConfig();
@@ -28,11 +31,16 @@ if (savedCredentials && process.env.WOLF_DEMO !== '1' && (!config.username || !c
 }
 let activeDatabasePath = config.demo ? config.demoDatabasePath : config.databasePath;
 let db = openDatabase(activeDatabasePath);
+const sensors = new Sensors(
+  sensorSecrets(path.join(path.dirname(config.databasePath), 'wolfmon-sensor-secrets.json')),
+  () => config.demo ? null : db
+);
 if (config.demo) seedDemoDatabase(db);
 if (getSetting(db, 'electricityPriceCents', null) === null) setSetting(db, 'electricityPriceCents', '35');
 getBuildingProfile(db);
 let collector = new Collector({ db, config });
 collector.start();
+sensors.start();
 let liveConnectionTestActive = false;
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../dist');
@@ -140,6 +148,11 @@ function readPeriod({ from, to }, priceCents, parameterIds) {
 }
 
 async function handleApi(request, response, url) {
+  if (url.pathname.startsWith('/api/sensors/')) return sensors.handle(request, response, url, readJson, send);
+  if (request.method === 'GET' && url.pathname === '/api/rooms') {
+    const range = resolveRange(url.searchParams.get('from'), url.searchParams.get('to'));
+    return send(response, 200, { ...range, rooms: roomsForRange(db, range) });
+  }
   if (request.method === 'GET' && url.pathname === '/api/health') {
     return send(response, 200, { ok: true });
   }
@@ -152,6 +165,7 @@ async function handleApi(request, response, url) {
     return send(response, 200, {
       operatingMode, faultCode,
       mode: config.demo ? 'demo' : 'live',
+      earliestSampleAt: earliestSampleTime(db),
       latestSampleAt: latestSampleTime(db),
       collector: config.demo ? { status: 'demo', message: 'Demo-Datenbank mit 60 Tagen Beispieldaten.' } : status ?? {
         status: 'starting', message: 'Collector startet.'
@@ -203,16 +217,20 @@ async function handleApi(request, response, url) {
   if (request.method === 'GET' && url.pathname === '/api/heating-curve') {
     const range = resolveRange(url.searchParams.get('from'), url.searchParams.get('to'));
     const profile = getBuildingProfile(db);
+    const rooms = roomsForRange(db, range);
+    const polls = successfulPolls(db, range.from, range.to);
+    const starts = rooms.length ? samplesForAnalytics(db, range.from, range.to, { parameterIds: parameterIdsFor(db, isStartParameter) }) : [];
+    const restoredStarts = restorePollSamples(starts, polls, range.from, range.to);
     if (config.demo) {
       const synthetic = makeDemoHeatingCurve({ from: range.from, to: range.to, profile });
       return send(response, 200, analyzeHeatingCurve({
         samples: synthetic.samples, from: range.from, to: range.to,
-        profile, weather: synthetic.weather, demo: true
+        profile, weather: synthetic.weather, demo: true, rooms, startsPerDay: cyclingRate(restoredStarts, range.from, range.to)
       }));
     }
     const samples = samplesForAnalytics(db, range.from, range.to, { parameterIds: parameterIdsFor(db, isCurveReading) });
-    const polls = successfulPolls(db, range.from, range.to);
     const combinedSamples = restorePollSamples(samples, polls, range.from, range.to, { dense: true });
+    const startsPerDay = rooms.length ? cyclingRate(starts.length ? restoredStarts : combinedSamples, range.from, range.to) : null;
     combinedSamples.push(...samplesForAnalytics(db, range.to, range.to, { parameterIds: parameterIdsFor(db, isCurveSetting) }));
     let weather = [];
     let weatherError = null;
@@ -229,7 +247,7 @@ async function handleApi(request, response, url) {
       }
     }
     const analysis = analyzeHeatingCurve({
-      samples: combinedSamples, from: range.from, to: range.to, profile, weather
+      samples: combinedSamples, from: range.from, to: range.to, profile, weather, rooms, startsPerDay
     });
     return send(response, 200, {
       ...analysis,
@@ -458,6 +476,7 @@ export async function closeRuntime() {
   if (server.listening) await new Promise((resolve, reject) => {
     server.close((error) => error ? reject(error) : resolve());
   });
+  await sensors.stop();
   db.close();
 }
 

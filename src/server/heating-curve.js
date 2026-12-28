@@ -74,7 +74,7 @@ function groupCurveSamples(samples, startMs, endMs) {
       }
     }
     if (!kind || at < startMs || at > endMs) continue;
-    if (kind === 'outdoor') outdoorReadings.push(value);
+    if (kind === 'outdoor') outdoorReadings.push({ at, value });
     const row = grouped.get(sample.at) ?? {};
     row[kind] ??= value;
     grouped.set(sample.at, row);
@@ -82,7 +82,47 @@ function groupCurveSamples(samples, startMs, endMs) {
   return { parameters, grouped, statusSamples, outdoorReadings };
 }
 
-export function analyzeHeatingCurve({ samples, from, to, profile, weather = [], demo = false }) {
+export function aggregateOperatingPoints(points) {
+  const bins = new Map();
+  for (const { outdoorC, supplyC, solarWm2 } of points) {
+    const degree = Math.round(outdoorC);
+    const bin = bins.get(degree) ?? {
+      outdoorC: 0, supplyC: 0, count: 0, minSupplyC: supplyC, maxSupplyC: supplyC, solar: false
+    };
+    bin.outdoorC += outdoorC;
+    bin.supplyC += supplyC;
+    bin.count++;
+    bin.minSupplyC = Math.min(bin.minSupplyC, supplyC);
+    bin.maxSupplyC = Math.max(bin.maxSupplyC, supplyC);
+    bin.solar ||= solarWm2 >= 150;
+    bins.set(degree, bin);
+  }
+  return [...bins.values()].map((bin) => ({
+    ...bin, outdoorC: bin.outdoorC / bin.count, supplyC: bin.supplyC / bin.count
+  })).sort((a, b) => a.outdoorC - b.outdoorC);
+}
+
+export function roomHints(rooms, startsPerDay) {
+  const hints = [];
+  const valid = rooms.filter((room) => Number.isFinite(room.averages.temperatureC));
+  const score = ({ averages }) => averages.targetTemperatureC ?? averages.temperatureC;
+  const lead = valid.sort((a, b) => score(b) - score(a))[0];
+  if (lead) {
+    const { targetTemperatureC, temperatureC } = lead.averages;
+    const target = targetTemperatureC == null ? 'kein Sollwert' : `Soll ${targetTemperatureC.toLocaleString('de-DE')} °C`;
+    hints.push({ level: 'neutral', text: `Führungsraum ${lead.roomName}: Ø ${temperatureC.toLocaleString('de-DE')} °C, ${target}. Vor einer Absenkung der Heizkurve prüfen, ob dieser Raum warm genug bleibt.` });
+  }
+  const throttled = rooms.filter(({ source, averages: a }) => source === 'tado' && (
+    (Number.isFinite(a.heatingDemandPct) && a.heatingDemandPct < 25)
+    || (Number.isFinite(a.targetTemperatureC) && Number.isFinite(a.temperatureC) && a.temperatureC >= a.targetTemperatureC + 0.5)
+  ));
+  if (startsPerDay > 8 && throttled.length) {
+    hints.push({ level: 'warn', text: `Häufiges Takten (${startsPerDay.toFixed(1).replace('.', ',')} Starts/Tag). ${throttled.map((room) => room.roomName).join(', ')}: Ø Heizbedarf unter 25 % oder mindestens 0,5 °C über Soll. Gedrosselte Heizkreise können das Takten begünstigen. Durchfluss und Heizkurve gemeinsam prüfen.` });
+  }
+  return hints;
+}
+
+export function analyzeHeatingCurve({ samples, from, to, profile, weather = [], demo = false, rooms = [], startsPerDay = null }) {
   const { parameters, grouped, statusSamples, outdoorReadings } = groupCurveSamples(samples, Date.parse(from), Date.parse(to));
   const theoreticalCurve = [];
   for (let outdoorC = -15; outdoorC <= 20; outdoorC += 1) {
@@ -133,11 +173,16 @@ export function analyzeHeatingCurve({ samples, from, to, profile, weather = [], 
   const deviations = measuredPoints.map((point) => point.supplyC - point.curveFlowC).filter(Number.isFinite);
   const averageDeviationC = mean(deviations);
   const sunnyPoints = measuredPoints.filter((point) => (point.solarWm2 ?? 0) >= 150).length;
-  const outdoorWolf = mean(outdoorReadings);
-  const weatherTemperatures = weather.map((item) => item.temperature).filter(Number.isFinite);
-  const weatherSolar = weather.map((item) => item.shortwaveRadiation).filter(Number.isFinite);
-  const weatherSunshineHours = weather.reduce((sum, item) => sum + (Number.isFinite(item.sunshineDuration) ? item.sunshineDuration / 3600 : 0), 0);
-  const hints = [];
+  const wolfByHour = Map.groupBy(outdoorReadings, (reading) => Math.floor(reading.at / 3600000));
+  const matchedHours = hourly.filter(({ ms }) => wolfByHour.has(Math.floor(ms / 3600000)));
+  const temperatureHours = matchedHours.filter(({ item }) => Number.isFinite(item.temperature));
+  const outdoorWolf = mean(temperatureHours.map(({ ms }) =>
+    mean(wolfByHour.get(Math.floor(ms / 3600000)).map((reading) => reading.value))));
+  const weatherTemperatures = temperatureHours.map(({ item }) => item.temperature);
+  const weatherSolar = matchedHours.map(({ item }) => item.shortwaveRadiation).filter(Number.isFinite);
+  const weatherSunshineHours = matchedHours.reduce((sum, { item }) => sum + (Number.isFinite(item.sunshineDuration) ? item.sunshineDuration / 3600 : 0), 0);
+  const outdoorMeteo = mean(weatherTemperatures);
+  const hints = roomHints(rooms, startsPerDay);
   if (!sufficientlyInformative) {
     hints.push({
       level: 'neutral',
@@ -189,6 +234,7 @@ export function analyzeHeatingCurve({ samples, from, to, profile, weather = [], 
     theoreticalCurve,
     designFlowC: profile.designFlowC,
     measuredPoints,
+    actualCurve: aggregateOperatingPoints(measuredPoints),
     coverage: {
       pointCount: measuredPoints.length,
       outdoorSpreadC: Number(outdoorSpreadC.toFixed(1)),
@@ -198,8 +244,10 @@ export function analyzeHeatingCurve({ samples, from, to, profile, weather = [], 
     weather: {
       source: demo ? 'Demo' : weather.length ? 'Open-Meteo' : 'nicht konfiguriert',
       hourlyCount: weather.length,
+      overlapHours: matchedHours.length,
       wolfOutdoorAverageC: outdoorWolf === null ? null : Number(outdoorWolf.toFixed(1)),
-      openMeteoOutdoorAverageC: mean(weatherTemperatures) === null ? null : Number(mean(weatherTemperatures).toFixed(1)),
+      openMeteoOutdoorAverageC: outdoorMeteo === null ? null : Number(outdoorMeteo.toFixed(1)),
+      deltaC: outdoorWolf === null || outdoorMeteo === null ? null : Number((outdoorWolf - outdoorMeteo).toFixed(1)),
       meanShortwaveRadiationWm2: mean(weatherSolar) === null ? null : Number(mean(weatherSolar).toFixed(1)),
       sunshineHours: Number(weatherSunshineHours.toFixed(1))
     },

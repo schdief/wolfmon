@@ -1,5 +1,7 @@
+import { renderRooms, sensorSettings } from './rooms.js';
+
 const $ = (selector) => document.querySelector(selector);
-const state = { status: null, summary: null, parameters: [], from: '', to: '', price: 35, liveConfigLoaded: false, profileLoaded: false, buildingProfile: null };
+const state = { status: null, summary: null, curve: null, parameters: [], from: '', to: '', price: 35, liveConfigLoaded: false, profileLoaded: false, buildingProfile: null };
 const nf = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 1 });
 const money = new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' });
 const dateFormatter = new Intl.DateTimeFormat('de-DE', { day: '2-digit', month: '2-digit' });
@@ -24,7 +26,7 @@ function readProfileForm() {
   return profile;
 }
 
-function setRange(kind) {
+function setRange(kind, load = true) {
   const end = new Date();
   let start = new Date(end);
   if (kind === 'today') start.setHours(0, 0, 0, 0);
@@ -40,7 +42,50 @@ function setRange(kind) {
   document.querySelectorAll('#range-quick button').forEach((button) => {
     button.classList.toggle('active', button.dataset.range === kind);
   });
-  loadSummary();
+  if (load) loadSummary();
+}
+
+function selectTab(tab) {
+  const buttons = [...document.querySelectorAll('[role="tab"][data-tab]')];
+  if (!buttons.some((button) => button.dataset.tab === tab)) tab = 'overview';
+  for (const button of buttons) {
+    const active = button.dataset.tab === tab;
+    button.setAttribute('aria-selected', String(active));
+    button.tabIndex = active ? 0 : -1;
+    document.getElementById(button.getAttribute('aria-controls')).hidden = !active;
+  }
+  try { sessionStorage.setItem('wolfmon-tab', tab); } catch { /* Storage is optional. */ }
+}
+
+function renderHighlights() {
+  if (!state.summary || !state.curve) return;
+  const entries = [];
+  for (const [name, metric] of Object.entries({ ...state.summary.metrics, ...state.summary.liveMetrics })) {
+    if (['bad', 'warn'].includes(metric?.trafficLight?.level)) {
+      entries.push({ level: metric.trafficLight.level, text: metric.trafficLight.reason || name });
+    }
+  }
+  for (const hint of state.curve.recommendations ?? []) {
+    if (['bad', 'warn'].includes(hint.level)) entries.push(hint);
+  }
+  if (state.status?.faultCode > 0) entries.unshift({ level: 'bad', text: `Störcode ${state.status.faultCode}` });
+  const unique = [...new Map(entries.map((entry) => [entry.text, entry])).values()]
+    .sort((a, b) => Number(b.level === 'bad') - Number(a.level === 'bad'));
+  const nodes = unique.map((entry) => {
+    const node = document.createElement('div');
+    node.className = `curve-hint ${entry.level}`;
+    node.textContent = entry.text;
+    return node;
+  });
+  if (!nodes.length) {
+    const node = document.createElement('span');
+    const allMetrics = [...Object.values(state.summary.metrics ?? {}), ...Object.values(state.summary.liveMetrics ?? {})];
+    const hasGood = allMetrics.some((metric) => metric?.trafficLight?.level === 'good');
+    node.className = `traffic-light ${hasGood ? 'good' : 'neutral'}`;
+    node.textContent = hasGood ? 'Aktuell keine Auffälligkeiten' : 'Noch keine Bewertung verfügbar';
+    nodes.push(node);
+  }
+  $('#highlights').replaceChildren(...nodes);
 }
 
 async function api(url, options) {
@@ -168,6 +213,7 @@ function renderMetricStatus(id, metric) {
   light.title = metric.trafficLight?.reason ?? '';
   if (reason) reason.textContent = metric.trafficLight?.reason ?? '';
   trend.textContent = metric.trend?.label ?? 'Kein Vorzeitraum';
+  trend.hidden = metric.trend?.delta == null;
 }
 
 function renderSummary(data) {
@@ -181,7 +227,7 @@ function renderSummary(data) {
   $('#jaz-kpi').textContent = data.jaz == null ? '–' : nf.format(data.jaz);
   $('#heat-kpi').textContent = `Wärmemenge ${nf.format(data.heatEnergyKwh)} kWh`;
   $('#heat-value-kpi').textContent = `${nf.format(data.heatEnergyKwh)} kWh`;
-  $('#heat-method').textContent = `${data.heatMethod} · Wärmemengenzähler`;
+  $('#heat-method').textContent = data.heatMethod;
   const heatBenchmark = data.metrics?.heatEnergyKwh?.benchmark;
   const heatHeatingBenchmark = data.metrics?.heatHeatingKwh?.benchmark;
   const heatHotWaterBenchmark = data.metrics?.heatHotWaterKwh?.benchmark;
@@ -199,14 +245,14 @@ function renderSummary(data) {
     : `${nf.format(heatBenchmark.percentOfTarget)} % vom KfW-55-Soll · ${nf.format(heatBenchmark.actualKwh)} / ${nf.format(heatBenchmark.targetKwh)} kWh Wärme`;
   $('#heat-heating-kpi').textContent = data.heatHeatingAvailable
     ? `${nf.format(data.heatHeatingKwh)} kWh` : '–';
-  $('#heat-heating-target').textContent = insufficientCoverage
+  $('#heat-heating-target').textContent = data.heatCountersUnchanged ? 'Zähler noch nicht aktualisiert' : insufficientCoverage
     ? 'Noch zu wenig Messzeit im gewählten Zeitraum'
     : heatHeatingBenchmark?.percentOfTarget == null
       ? 'Kein Wärmemengenzähler für Heizen verfügbar'
       : `${nf.format(heatHeatingBenchmark.percentOfTarget)} % vom KfW-55-Soll · ${nf.format(heatHeatingBenchmark.actualKwh)} / ${nf.format(heatHeatingBenchmark.targetKwh)} kWh`;
   $('#heat-hot-water-kpi').textContent = data.heatHotWaterAvailable
     ? `${nf.format(data.heatHotWaterKwh)} kWh` : '–';
-  $('#heat-hot-water-target').textContent = insufficientCoverage
+  $('#heat-hot-water-target').textContent = data.heatCountersUnchanged ? 'Zähler noch nicht aktualisiert' : insufficientCoverage
     ? 'Noch zu wenig Messzeit im gewählten Zeitraum'
     : heatHotWaterBenchmark?.percentOfTarget == null
       ? 'Kein Wärmemengenzähler für Warmwasser verfügbar'
@@ -250,6 +296,7 @@ function renderSummary(data) {
     $('#live-power-light').title = powerMetric.trafficLight?.reason ?? '';
     $('#live-power-reason').textContent = powerMetric.trafficLight?.reason ?? '';
     $('#live-power-trend').textContent = powerMetric.trend?.label ?? 'Kein Vorzeitraum';
+    $('#live-power-trend').hidden = powerMetric.trend?.delta == null;
   }
   renderChart($('#energy-chart'), data.series, 'energy');
   renderChart($('#jaz-chart'), data.series, 'jaz');
@@ -264,22 +311,35 @@ function renderHeatingCurve(data) {
   const pad = { left: 48, right: 20, top: 16, bottom: 34 };
   const plotWidth = width - pad.left - pad.right;
   const plotHeight = height - pad.top - pad.bottom;
-  const x = (value) => pad.left + (value + 15) / 35 * plotWidth;
-  const y = (value) => pad.top + (60 - value) / 45 * plotHeight;
-  const grid = [20, 30, 40, 50, 60].map((temp) => `<line class="curve-grid" x1="${pad.left}" x2="${width - pad.right}" y1="${y(temp)}" y2="${y(temp)}"/><text class="curve-label" x="${pad.left - 8}" y="${y(temp) + 4}" text-anchor="end">${temp}°</text>`).join('');
-  const xLabels = [-15, -10, -5, 0, 5, 10, 15, 20].map((temp) => `<text class="curve-label" x="${x(temp)}" y="${height - 10}" text-anchor="middle">${temp}°</text>`).join('');
   const curve = data.theoreticalCurve ?? [];
+  const actual = data.actualCurve ?? [];
+  const flows = [data.designFlowC, ...curve.map((p) => p.flowC), ...actual.map((p) => p.supplyC)].filter(Number.isFinite);
+  const low = 5 * Math.floor(Math.min(20, Math.min(...flows) - 2) / 5);
+  const high = 5 * Math.ceil(Math.max(40, Math.max(...flows) + 4) / 5);
+  const left = 5 * Math.floor(Math.min(-15, actual[0]?.outdoorC ?? -15) / 5);
+  const right = 5 * Math.ceil(Math.max(20, actual.at(-1)?.outdoorC ?? 20) / 5);
+  const ticks = (a, b) => Array.from({ length: (b - a) / 5 + 1 }, (_, i) => a + i * 5);
+  const x = (value) => pad.left + (value - left) / (right - left) * plotWidth;
+  const y = (value) => pad.top + (high - value) / (high - low) * plotHeight;
+  const grid = ticks(low, high).map((temp) => `<line class="curve-grid" x1="${pad.left}" x2="${width - pad.right}" y1="${y(temp)}" y2="${y(temp)}"/><text class="curve-label" x="${pad.left - 8}" y="${y(temp) + 4}" text-anchor="end">${temp}°</text>`).join('');
+  const xLabels = ticks(left, right).map((temp) => `<text class="curve-label" x="${x(temp)}" y="${height - 10}" text-anchor="middle">${temp}°</text>`).join('');
   const curvePath = curve.length
     ? `<path class="curve-theory" d="${curve.map((point, index) => `${index ? 'L' : 'M'} ${x(point.outdoorC).toFixed(1)} ${y(point.flowC).toFixed(1)}`).join(' ')}"/>`
     : '';
   const design = Number.isFinite(data.designFlowC)
     ? `<line class="curve-design" x1="${pad.left}" x2="${width - pad.right}" y1="${y(data.designFlowC)}" y2="${y(data.designFlowC)}"><title>KfW-55 FBH-Auslegung ${nf.format(data.designFlowC)} °C</title></line>` : '';
-  const points = (data.measuredPoints ?? []).map((point) => {
-    const sunny = (point.solarWm2 ?? 0) >= 150;
-    const title = `${nf.format(point.outdoorC)} °C außen · ${nf.format(point.supplyC)} °C Vorlauf · ${nf.format(point.frequencyHz)} Hz${sunny ? ` · Sonne ${nf.format(point.solarWm2)} W/m²` : ''}`;
-    return `<circle class="curve-measured${sunny ? ' sunny' : ''}" cx="${x(point.outdoorC)}" cy="${y(point.supplyC)}" r="4"><title>${title}</title></circle>`;
+  const actualPath = actual.length > 1
+    ? `<polyline class="curve-actual" points="${actual.map((p) => `${x(p.outdoorC)},${y(p.supplyC)}`).join(' ')}"/>` : '';
+  const points = actual.map((point) => {
+    const title = `Ø Vorlauf ${nf.format(point.supplyC)} °C · Außentemp. ${nf.format(point.outdoorC)} °C · ${point.count} ${point.count === 1 ? 'Messpunkt' : 'Messpunkte'} · ${nf.format(point.minSupplyC)}–${nf.format(point.maxSupplyC)} °C${point.solar ? ' · Sonne' : ''}`;
+    return `<circle class="curve-measured${point.solar ? ' sunny' : ''}" cx="${x(point.outdoorC)}" cy="${y(point.supplyC)}" r="6" tabindex="0"><title>${title}</title></circle>`;
   }).join('');
-  $('#heating-curve-chart').innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Wolf-Heizkurve im Vergleich zu Messpunkten nach Außentemperatur">${grid}<line class="curve-axis" x1="${pad.left}" x2="${width - pad.right}" y1="${height - pad.bottom}" y2="${height - pad.bottom}"/>${design}${curvePath}${points}${xLabels}</svg><div class="curve-legend"><span><i></i>Wolf-Sollkurve</span><span><i class="design-key"></i>FBH-Auslegung</span><span><i class="point-key"></i>Messpunkt</span><span><i class="sun-key"></i>Messpunkt bei Sonne</span></div>`;
+  const chart = $('#heating-curve-chart');
+  chart.innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Wolf-Heizkurve und mittlere Ist-Kurve je Grad Außentemperatur">${grid}<line class="curve-axis" x1="${pad.left}" x2="${width - pad.right}" y1="${height - pad.bottom}" y2="${height - pad.bottom}"/>${design}${curvePath}${actualPath}${points}${xLabels}</svg><div class="curve-legend"><span><i></i>Wolf-Sollkurve</span><span><i class="design-key"></i>FBH-Auslegung</span><span><i class="point-key"></i>Gemessene Ist-Kurve</span><span><i class="sun-key"></i>Messpunkt bei Sonne</span></div><div class="chart-touch" aria-live="polite"></div>`;
+  for (const dot of chart.querySelectorAll('.curve-measured')) {
+    const show = () => { chart.querySelector('.chart-touch').textContent = dot.querySelector('title').textContent; };
+    dot.onpointerdown = dot.onfocus = show;
+  }
   const parameterLabels = [
     ['startOutdoorC', 'Startpunkt'],
     ['normOutdoorC', 'Normaußen'],
@@ -301,12 +361,12 @@ function renderHeatingCurve(data) {
   const weather = data.weather ?? {};
   const wolf = weather.wolfOutdoorAverageC;
   const openMeteo = weather.openMeteoOutdoorAverageC;
-  const difference = Number.isFinite(wolf) && Number.isFinite(openMeteo)
-    ? ` · Wolf/Open-Meteo-Abweichung ${nf.format(wolf - openMeteo)} °C` : '';
+  const difference = Number.isFinite(weather.deltaC)
+    ? ` · Wolf/Open-Meteo-Abweichung ${nf.format(weather.deltaC)} °C` : '';
   const solar = weather.meanShortwaveRadiationWm2 == null
     ? 'Keine Strahlungsdaten für den Zeitraum.'
     : `Solarstrahlung im Mittel ${nf.format(weather.meanShortwaveRadiationWm2)} W/m² · ${nf.format(weather.sunshineHours)} Sonnenstunden`;
-  $('#heating-curve-weather').textContent = `Außenmittel Wolf ${wolf == null ? '–' : `${nf.format(wolf)} °C`} · Open-Meteo ${openMeteo == null ? '–' : `${nf.format(openMeteo)} °C`}${difference} · ${solar}${weather.error ? ` · Wetterfehler: ${weather.error}` : ''}`;
+  $('#heating-curve-weather').textContent = `Außenmittel Wolf ${wolf == null ? '–' : `${nf.format(wolf)} °C`} · Open-Meteo ${openMeteo == null ? '–' : `${nf.format(openMeteo)} °C`}${difference} · über ${weather.overlapHours ?? 0} gemeinsame Messstunden · ${solar}${weather.error ? ` · Wetterfehler: ${weather.error}` : ''}`;
   const hints = data.recommendations ?? [];
   $('#heating-curve-hints').replaceChildren(...hints.map((hint) => {
     const node = document.createElement('div');
@@ -357,6 +417,8 @@ function renderLivePower() {
 }
 
 async function loadSummary() {
+  api(`/api/rooms?${paramsQuery()}`).then(({ rooms }) => renderRooms(rooms))
+    .catch((error) => { $('#rooms').textContent = error.message; });
   try {
     const [summary, heatingCurve] = await Promise.all([
       api(`/api/summary?${paramsQuery()}`),
@@ -364,7 +426,10 @@ async function loadSummary() {
     ]);
     renderSummary(summary);
     renderHeatingCurve(heatingCurve);
+    state.curve = heatingCurve;
+    renderHighlights();
     $('#export-link').href = `/api/export.csv?${paramsQuery()}`;
+    $('#system-export').href = `/api/export.csv?${paramsQuery()}`;
     $('#settings-export').href = `/api/export.csv?${paramsQuery()}`;
   } catch (error) { showToast(error.message); }
 }
@@ -375,6 +440,10 @@ async function loadAll() {
       api('/api/status'), api('/api/parameters'), api('/api/settings'), api('/api/live/config'), api('/api/building-profile')
     ]);
     state.status = status;
+    if (!state.from) {
+      const age = status.earliestSampleAt ? Date.now() - Date.parse(status.earliestSampleAt) : 0;
+      setRange(age < 2 * 86400000 ? 'today' : age < 14 * 86400000 ? '7' : '30', false);
+    }
     const badge = $('#operating-mode');
     const warning = status.faultCode > 0 || status.operatingMode?.isLowFlow;
     badge.textContent = [status.operatingMode?.label, status.faultCode > 0 ? `Störcode ${status.faultCode}` : null]
@@ -412,7 +481,11 @@ async function loadAll() {
     const size = nf.format(status.databaseSizeBytes / 1000000);
     $('#settings-database').textContent = `Datenbank: ${status.database} (${size} MB)${status.changeOnly ? ' · Change-Only aktiv' : ''} · letzter Abruf: ${status.latestSampleAt ? new Date(status.latestSampleAt).toLocaleString('de-DE') : 'noch keiner'}`;
     $('#price-input').value = state.price;
+    $('#price-pill').textContent = `${nf.format(state.price)} ct/kWh`;
+    $('#wolf-pill').textContent = demo ? 'Demo' : 'Live';
+    $('#profile-pill').textContent = `${nf.format(profileResponse.profile.areaM2)} m² · JAZ ${nf.format(profileResponse.profile.targetJazGood)}`;
     const savedWeatherLocation = settings.weatherLocation?.label;
+    $('#weather-pill').textContent = savedWeatherLocation ? 'Aktiv' : 'Aus';
     $('#weather-location-state').textContent = savedWeatherLocation
       ? `Gespeicherter Standort: ${savedWeatherLocation}` : 'Kein Wetter-Standort gespeichert.';
     renderReadings();
@@ -435,6 +508,21 @@ function showToast(message) {
   toastTimer = setTimeout(() => toast.classList.remove('visible'), 3200);
 }
 
+$('.tabs').addEventListener('click', (event) => {
+  const button = event.target.closest('[role="tab"]');
+  if (button) selectTab(button.dataset.tab);
+});
+$('.tabs').addEventListener('keydown', (event) => {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  const tabs = [...document.querySelectorAll('[role="tab"][data-tab]')];
+  const index = tabs.indexOf(document.activeElement);
+  if (index < 0) return;
+  event.preventDefault();
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+    : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+  selectTab(tabs[next].dataset.tab);
+  tabs[next].focus();
+});
 $('#range-quick').addEventListener('click', (event) => {
   const button = event.target.closest('button[data-range]');
   if (button) setRange(button.dataset.range);
@@ -458,7 +546,11 @@ $('#refresh-button').addEventListener('click', async () => {
   } catch (error) { showToast(error.message); }
   finally { $('#refresh-button').classList.remove('spinning'); }
 });
-$('#settings-button').addEventListener('click', () => $('#settings-dialog').showModal());
+const loadSensors = sensorSettings(api, loadSummary);
+$('#settings-button').addEventListener('click', () => {
+  $('#settings-dialog').showModal();
+  loadSensors();
+});
 $('#close-settings').addEventListener('click', () => $('#settings-dialog').close());
 $('#cancel-settings').addEventListener('click', () => $('#settings-dialog').close());
 $('#settings-form').addEventListener('submit', async (event) => {
@@ -470,6 +562,7 @@ $('#settings-form').addEventListener('submit', async (event) => {
       body: JSON.stringify({ electricityPriceCents: Number($('#price-input').value) })
     });
     state.price = result.electricityPriceCents;
+    $('#price-pill').textContent = `${nf.format(state.price)} ct/kWh`;
     $('#settings-dialog').close();
     await loadSummary();
     showToast('Strompreis gespeichert.');
@@ -484,6 +577,7 @@ $('#save-profile').addEventListener('click', async () => {
       body: JSON.stringify({ profile: readProfileForm() })
     });
     state.buildingProfile = result.profile;
+    $('#profile-pill').textContent = `${nf.format(result.profile.areaM2)} m² · JAZ ${nf.format(result.profile.targetJazGood)}`;
     renderProfileForm(result.profile);
     $('#profile-diagnosis').textContent = 'Gebäudeprofil lokal gespeichert.';
     await loadSummary();
@@ -539,6 +633,7 @@ $('#save-weather-location').addEventListener('click', async () => {
       body: JSON.stringify(payload)
     });
     $('#weather-location-state').textContent = `Gespeicherter Standort: ${result.location.label}`;
+    $('#weather-pill').textContent = 'Aktiv';
     diagnosis.textContent = 'Standort lokal gespeichert. Wetterdaten werden für den gewählten Zeitraum geladen.';
     await loadSummary();
   } catch (error) {
@@ -555,6 +650,7 @@ $('#clear-weather-location').addEventListener('click', async () => {
       body: JSON.stringify({ clear: true })
     });
     $('#weather-location-state').textContent = 'Kein Wetter-Standort gespeichert.';
+    $('#weather-pill').textContent = 'Aus';
     $('#weather-city').value = '';
     $('#weather-latitude').value = '';
     $('#weather-longitude').value = '';
@@ -627,7 +723,9 @@ $('#live-test').addEventListener('click', async () => {
   }
 });
 
-setRange('30');
+let savedTab = 'overview';
+try { savedTab = sessionStorage.getItem('wolfmon-tab') ?? savedTab; } catch { /* Storage is optional. */ }
+selectTab(savedTab);
 loadAll();
 setInterval(loadAll, 60000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch((error) => console.error('Service Worker:', error));

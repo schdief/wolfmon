@@ -58,6 +58,8 @@ test('HTTP API serves demo telemetry, analytics, settings, and CSV export', asyn
   assert.equal(status.changeOnly, false);
   assert.ok(status.databaseSizeBytes >= fs.statSync(path.join(folder, 'demo.sqlite')).size);
   assert.ok(status.latestSampleAt);
+  assert.ok(status.earliestSampleAt);
+  assert.ok(Date.parse(status.earliestSampleAt) < Date.parse(status.latestSampleAt));
   const values = await (await fetch(`${base}/api/parameters`)).json();
   assert.ok(values.length >= 10);
   assert.ok(values.some((value) => value.name === 'Außentemperatur'));
@@ -69,6 +71,14 @@ test('HTTP API serves demo telemetry, analytics, settings, and CSV export', asyn
   yesterday.setDate(yesterday.getDate() - 1);
   const from = yesterday.toISOString().slice(0, 10);
   const to = today.toISOString().slice(0, 10);
+  const { rooms } = await (await fetch(`${base}/api/rooms?from=${from}&to=${to}`)).json();
+  assert.equal(rooms.length, 4);
+  assert.ok(rooms.some((room) => room.source === 'shelly' && room.batteryPct > 0));
+  assert.ok(rooms.some((room) => room.source === 'tado' && room.averages.heatingDemandPct > 0));
+  const sensors = await (await fetch(`${base}/api/sensors/config`)).json();
+  assert.equal(sensors.enabled, false);
+  assert.equal(sensors.tado.interval, 20);
+  assert.equal((await fetch(`${base}/api/sensors/shelly/push?temp=21&id=test`)).status, 403);
   const summary = await (await fetch(`${base}/api/summary?from=${from}&to=${to}`)).json();
   assert.ok(summary.heatEnergyKwh > 0);
   assert.ok(summary.heatHeatingAvailable);
@@ -85,6 +95,7 @@ test('HTTP API serves demo telemetry, analytics, settings, and CSV export', asyn
   assert.ok(summary.metrics.consumptionKwh.trend.label);
   assert.equal(summary.previousPeriod.available, true);
   assert.ok(summary.liveMetrics.spread.trafficLight.label);
+  assert.equal(summary.liveMetrics.spread.unit, 'K');
   assert.equal(summary.buildingProfile.name, 'KfW 55 Effizienzhaus (2023 · FBH 35/28 °C)');
   assert.ok(summary.kfw55.seasonalTargets.electricityWpKwh > 0);
   assert.ok(summary.metrics.heatHeatingKwh.benchmark.targetKwh > 0);

@@ -47,10 +47,11 @@ test('geocodes a city using the German Open-Meteo query first', async () => {
 
 test('tries Zippopotam first for a leading-zero German postal code', async () => {
   const calls = [];
-  const location = await geocodeLocation('01067', async (input) => {
+  const postalCode = '0'.repeat(5);
+  const location = await geocodeLocation(postalCode, async (input) => {
     const url = new URL(input);
     calls.push(url.href);
-    assert.equal(url.href, 'https://api.zippopotam.us/de/01067');
+    assert.equal(url.href, `https://api.zippopotam.us/de/${postalCode}`);
     return response({
       places: [{
         'place name': 'Beispielort',
@@ -70,7 +71,8 @@ test('tries Zippopotam first for a leading-zero German postal code', async () =>
 
 test('falls back from a missing postal lookup to German Open-Meteo and Nominatim', async () => {
   const calls = [];
-  const location = await geocodeLocation('10115', async (input, options) => {
+  const postalCode = '9'.repeat(5);
+  const location = await geocodeLocation(postalCode, async (input, options) => {
     const url = new URL(input);
     calls.push({ url, options });
     if (url.hostname === 'api.zippopotam.us') return response(null, 404);
@@ -79,7 +81,7 @@ test('falls back from a missing postal lookup to German Open-Meteo and Nominatim
       return response({ results: [] });
     }
     assert.equal(url.origin + url.pathname, 'https://nominatim.openstreetmap.org/search');
-    assert.equal(url.searchParams.get('postalcode'), '10115');
+    assert.equal(url.searchParams.get('postalcode'), postalCode);
     assert.equal(url.searchParams.get('country'), 'DE');
     assert.equal(url.searchParams.get('format'), 'json');
     assert.equal(url.searchParams.get('limit'), '1');

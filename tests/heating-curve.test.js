@@ -1,9 +1,41 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeHeatingCurve, makeDemoHeatingCurve } from '../src/server/heating-curve.js';
+import { aggregateOperatingPoints, analyzeHeatingCurve, makeDemoHeatingCurve } from '../src/server/heating-curve.js';
 import { KFW55_PROFILE } from '../src/server/building-profile.js';
 
 const row = (id, name, at, value, unit = null) => ({ id, name, at, value, unit });
+
+test('weather comparison uses only overlapping UTC hours, with equal weighting per hour', () => {
+  const samples = [
+    row('out', 'Außentemperatur', '2026-01-01T01:05:00Z', 6),
+    row('out', 'Außentemperatur', '2026-01-01T01:40:00Z', 8),
+    row('out', 'Außentemperatur', '2026-01-01T02:05:00Z', 5)
+  ];
+  const weather = [
+    { at: '2026-01-01T00:00:00Z', temperature: -20, shortwaveRadiation: 900, sunshineDuration: 3600 },
+    { at: '2026-01-01T01:00:00Z', temperature: 6, shortwaveRadiation: 100, sunshineDuration: 1800 },
+    { at: '2026-01-01T02:00:00Z', temperature: 4, shortwaveRadiation: 200, sunshineDuration: 900 }
+  ];
+  const result = analyzeHeatingCurve({ samples, weather, from: '2026-01-01T00:00:00Z', to: '2026-01-01T03:00:00Z', profile: KFW55_PROFILE });
+  assert.equal(result.weather.overlapHours, 2);
+  assert.equal(result.weather.wolfOutdoorAverageC, 6);
+  assert.equal(result.weather.openMeteoOutdoorAverageC, 5);
+  assert.equal(result.weather.deltaC, 1);
+  assert.equal(result.weather.meanShortwaveRadiationWm2, 150);
+  assert.equal(result.weather.sunshineHours, 0.8);
+});
+
+test('actual curve bins per outdoor degree, preserving mean, range and any solar influence', () => {
+  const bins = aggregateOperatingPoints([
+    { outdoorC: 3, supplyC: 27, solarWm2: 149 },
+    { outdoorC: -1.25, supplyC: 32, solarWm2: 150 },
+    { outdoorC: -0.75, supplyC: 30, solarWm2: 0 }
+  ]);
+  assert.deepEqual(bins, [
+    { outdoorC: -1, supplyC: 31, minSupplyC: 30, maxSupplyC: 32, count: 2, solar: true },
+    { outdoorC: 3, supplyC: 27, minSupplyC: 27, maxSupplyC: 27, count: 1, solar: false }
+  ]);
+});
 
 test('reads Wolf curve settings, plots theory and filters inactive/DHW operating points', () => {
   const times = [

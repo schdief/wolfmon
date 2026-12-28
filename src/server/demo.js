@@ -1,4 +1,4 @@
-import { insertSamples, latestSampleTime, upsertParameters } from './database.js';
+import { insertRoomReadings, insertSamples, latestSampleTime, upsertParameters } from './database.js';
 
 const definitions = [
   { id: 'power', name: 'Leistungsaufnahme (WP + EHZ)', unit: 'W', tab: 'Energie' },
@@ -68,6 +68,24 @@ function migrateDemoReadings(db) {
 }
 
 export function seedDemoDatabase(db, now = new Date()) {
+  const last = db.prepare('SELECT MAX(sampled_at) AS at FROM room_readings').get().at;
+  const rooms = [];
+  for (let hour = 60 * 24; hour >= 0; hour--) {
+    const time = new Date(now.getTime() - hour * 3600000);
+    const sampledAt = time.toISOString();
+    if (last && Date.parse(last) + 3600000 > time.getTime()) continue;
+    ['Beispielraum A', 'Beispielraum B', 'Beispielraum C', 'Beispielraum D'].forEach((roomName, i) => {
+      const wave = Math.sin((time.getHours() - 10) * Math.PI / 12 + i);
+      const target = [23, 21, 20, 21][i];
+      rooms.push({
+        source: i ? 'tado' : 'shelly', roomId: `demo-${i}`, roomName, sampledAt,
+        temperatureC: Number((target + wave * 0.6).toFixed(1)), humidityPct: Math.round((i ? 45 : 60) + 5 * wave),
+        targetTemperatureC: i ? target : null, heatingDemandPct: i ? Math.round(33 - 30 * wave) : null,
+        batteryPct: i ? null : 87
+      });
+    });
+  }
+  if (rooms.length) insertRoomReadings(db, rooms);
   upsertParameters(db, definitions.map((item) => ({ ...item, device: 'Wärmepumpe', parameterId: item.id })));
   if (latestSampleTime(db)) {
     migrateDemoReadings(db);

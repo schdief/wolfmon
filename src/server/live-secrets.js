@@ -16,18 +16,20 @@ export function readLiveCredentials(filePath) {
   };
 }
 
-export function writeLiveCredentials(filePath, credentials) {
+export function writePrivateJson(filePath, credentials) {
   const directory = path.dirname(filePath);
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const temporaryPath = `${filePath}.${process.pid}.tmp`;
   try {
-    fs.writeFileSync(temporaryPath, JSON.stringify(credentials), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    fs.writeFileSync(temporaryPath, JSON.stringify(credentials), { encoding: 'utf8', mode: 0o600, flag: 'wx', flush: true });
     fs.renameSync(temporaryPath, filePath);
     fs.chmodSync(filePath, 0o600);
   } finally {
     if (fs.existsSync(temporaryPath)) fs.unlinkSync(temporaryPath);
   }
 }
+
+export { writePrivateJson as writeLiveCredentials };
 
 export function maskUsername(username = '') {
   const [name, domain] = username.split('@');
