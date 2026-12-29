@@ -20,17 +20,20 @@ test('indexed sensor selection preserves each baseline and the complete analytic
     { id: 'power', name: 'Leistungsaufnahme', unit: 'kW' },
     { id: 'setting', name: 'Startpunkt Heizkurve' },
     { id: 'outdoor', name: 'Außentemperatur' },
+    { id: 'target', name: 'WP010 Soll-Spreizung' },
+    { id: '27007500001', name: 'Einstellung' },
     { id: 'unused', name: 'WP009 Wertigkeit S0 Impuls' }
   ]);
   for (const minute of [0, 1, 3, 4]) {
     insertSamples(db, [
       { id: 'heat', value: 100 + minute }, { id: 'power', value: 2 },
-      { id: 'setting', value: 19 }, { id: 'outdoor', value: 5 }, { id: 'unused', value: 1 }
+      { id: 'setting', value: 19 }, { id: 'outdoor', value: 5 }, { id: 'unused', value: 1 },
+      { id: 'target', value: 3 }, { id: '27007500001', value: 3 }
     ], at(minute));
   }
   insertSamples(db, [{ id: 'unused', value: 2 }], at(2));
   const parameterIds = parameterIdsFor(db, isSummaryParameter);
-  assert.deepEqual(parameterIds, ['heat', 'outdoor', 'power']);
+  assert.deepEqual(parameterIds, ['27007500001', 'heat', 'outdoor', 'power', 'target']);
   assert.deepEqual(parameterIdsFor(db, isCurveSetting), ['setting']);
   assert.deepEqual(parameterIdsFor(db, isCurveReading), ['outdoor']);
   const filtered = samplesForAnalytics(db, at(2), at(3), { parameterIds });

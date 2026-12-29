@@ -296,6 +296,7 @@ const modeLabels = new Map([
 ]);
 
 export const isOperatingMode = (p) => String(p.id) === '27005000001' || /^betriebsart heizger(?:ä|ae)t$/i.test(p.name);
+const isTargetSpread = (name) => /(?:^|\s)27007500001(?:\s|$)|\bwp010\b|soll[-\s]?spreizung/i.test(name);
 const isFaultCode = (p) => String(p.id) === '27015800001' || /^sub-st(?:ö|oe)rcode$/i.test(p.name);
 export const isOperatingParameter = (p) => isOperatingMode(p) || isFaultCode(p);
 
@@ -330,7 +331,7 @@ export function operatingState(samples, from, to) {
 
 export function isSummaryParameter(parameter) {
   const name = key(parameter);
-  return isOperatingParameter(parameter) || /\bwp0(?:11|20)\b/.test(name)
+  return isOperatingParameter(parameter) || isTargetSpread(name) || /\bwp0(?:11|20)\b/.test(name)
     || heatCounter(name) || powerCounter(name, parameter) || heaterEnergyPattern(name)
     || electricalPower.test(name) || thermalPower.test(name)
     || isStartsCounter(name) || isCompressorFrequency(name) || isCompressorHours(name)
@@ -898,11 +899,22 @@ function latestSpread(samples, from, to) {
   return matching ? matching[1].flow - matching[1].return : null;
 }
 
-function trafficForSpread(value) {
+function trafficForSpread(value, targetSpreadK) {
   if (!Number.isFinite(value)) return trafficLight('neutral', 'Keine Spreizung berechenbar.');
-  if (value >= 3 && value <= 7) return trafficLight('good', 'Spreizung 3–7 K (Auslegung 35/28 °C).');
-  if ((value >= 2 && value < 3) || (value > 7 && value <= 9)) return trafficLight('warn', 'Spreizung 2–3 K oder 7–9 K; Durchfluss prüfen.');
-  return trafficLight('bad', 'Spreizung < 2 K oder > 9 K; Durchfluss/Messwerte prüfen.');
+  const configured = Number.isFinite(targetSpreadK) && targetSpreadK > 0;
+  const target = configured ? targetSpreadK : 5;
+  const lowGood = Math.min(3, Math.max(1.5, target - 1.5));
+  const highGood = Math.max(7, target + 2);
+  const fmt = (number) => new Intl.NumberFormat('de-DE', { maximumFractionDigits: 2 }).format(number);
+  const targetLabel = configured ? `Soll WP010 ${fmt(target)} K` : `angenommenes Soll ${fmt(target)} K`;
+  if (value < 0) return trafficLight('bad', 'Negative Spreizung (Rücklauf > Vorlauf) – Fühler oder Abtau-/Umschaltphase prüfen.');
+  if (value < 1) return trafficLight('warn', 'Sehr kleine Spreizung (< 1 K) – kurz nach Takt-/WW-Wechsel oder bei sehr hohem Durchfluss normal; nur bei Dauerzustand prüfen.');
+  if (value < lowGood) return trafficLight('warn', `Kleine Spreizung (${fmt(value)} K bei ${targetLabel}) – hoher Durchfluss bzw. kleine Teillast; für die WP-Effizienz unkritisch.`);
+  if (value <= highGood) return trafficLight('good', configured
+    ? `Spreizung im Zielbereich (${fmt(lowGood)}–${fmt(highGood)} K; Soll WP010: ${fmt(target)} K).`
+    : 'Spreizung 3–7 K (Auslegung 35/28 °C; Sollwert nicht verfügbar).');
+  if (value <= highGood + 2) return trafficLight('warn', `Große Spreizung (> ${fmt(highGood)} K) – Durchfluss bzw. abgeregelte Heizkreise prüfen.`);
+  return trafficLight('bad', `Sehr große Spreizung (> ${fmt(highGood + 2)} K) – zu geringer Durchfluss; Ventile, Pumpe und Filter prüfen.`);
 }
 
 function trafficForFlow(value, pump, compressor, mode) {
@@ -1181,6 +1193,7 @@ export function compareAnalytics(current, previous, currentSamples, previousSamp
     liveValues.heaterPowerKw = { value: 0, unit: 'kW', sampledAt: lastStatusAt };
   }
   const currentSpread = latestSpread(currentSamples, currentFrom, currentTo);
+  const targetSpread = asNumber(matchingLatestSample(currentSamples, isTargetSpread, -Infinity, currentTo)?.value);
   const previousSpread = previousAvailable ? latestSpread(previousSamples, previousFrom, previousTo) : null;
   const currentSupply = liveValues.supplyTemperature?.value ?? null;
   const previousSupply = previousAvailable
@@ -1244,7 +1257,7 @@ export function compareAnalytics(current, previous, currentSamples, previousSamp
     || liveValues.electricalPowerKw?.value <= 0;
   liveMetrics.spread.trafficLight = phaseLight ?? (compressorInStandby
     ? trafficLight('neutral', 'Verdichter im Standby – Spreizung wird im Betrieb bewertet.')
-    : trafficForSpread(currentSpread));
+    : trafficForSpread(currentSpread, targetSpread));
   liveMetrics.electricalPowerKw.trafficLight = trafficLight('neutral', 'Momentanleistung ist lastabhängig; der Zeitraumverbrauch ist aussagekräftiger.');
   liveMetrics.compressorFrequencyHz.trafficLight = trafficLight('neutral', 'CHA-07-Bereich 20–95 Hz (Hz = Drehzahl, kein Startzähler).');
   liveMetrics.heaterPowerKw.trafficLight = trafficForHeater(

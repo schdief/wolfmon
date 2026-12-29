@@ -365,6 +365,9 @@ function evaluateProfileMetric(options = {}) {
     row('flow', 'Vorlauftemperatur', last, options.flowC ?? 30, '°C'),
     row('return', 'Rücklauftemperatur', last, (options.flowC ?? 30) - (options.spread ?? 5), '°C')
   ];
+  if (options.targetSpread != null) {
+    samples.push(row('wp010', 'WP010 Soll-Spreizung', first, options.targetSpread, 'K'));
+  }
   if (options.hotWaterActive) samples.push(row('dhw', 'Warmwasserbereitung aktiv', last, 1, ''));
   if (options.heaterPowerKw != null) samples.push(row('heater', 'Heizstab-Leistung', last, options.heaterPowerKw, 'kW'));
   if (options.starts != null) {
@@ -511,6 +514,44 @@ test('applies floor-heating cycling, supply, spread, and bivalence traffic-light
   assert.equal(evaluateProfileMetric({ flowC: 35, outdoorC: -3, heaterPowerKw: 1 }).liveMetrics.heaterPowerKw.trafficLight.level, 'good');
   assert.equal(evaluateProfileMetric({ flowC: 35, outdoorC: 4, heaterPowerKw: 1 }).liveMetrics.heaterPowerKw.trafficLight.level, 'bad');
   assert.match(evaluateProfileMetric({ flowC: 40, hotWaterActive: true }).liveMetrics.supplyTemperature.trafficLight.reason, /Warmwasserbereitung aktiv/);
+});
+
+test('evaluates low and high spread against WP010, falling back only when unavailable', () => {
+  const light = (spread, targetSpread) => evaluateProfileMetric({ spread, targetSpread }).liveMetrics.spread.trafficLight;
+  assert.equal(light(2.1, 3).level, 'good');
+  assert.match(light(2.1, 3).reason, /1,5–7 K; Soll WP010: 3 K/);
+  assert.equal(light(1.5, 3).level, 'good');
+  assert.equal(light(1, 3).level, 'warn');
+  assert.match(light(1, 3).reason, /Kleine Spreizung.*unkritisch/);
+  assert.equal(light(0.5, 3).level, 'warn');
+  assert.match(light(0.5, 3).reason, /Sehr kleine Spreizung/);
+  assert.equal(light(-0.2, 3).level, 'bad');
+  assert.match(light(-0.2, 3).reason, /Negative Spreizung/);
+  assert.equal(light(8, 3).level, 'warn');
+  assert.match(light(8, 3).reason, /Große Spreizung/);
+  assert.equal(light(9, 3).level, 'warn');
+  assert.equal(light(10, 3).level, 'bad');
+  assert.match(light(10, 3).reason, /zu geringer Durchfluss/);
+  assert.equal(light(3, 5).level, 'good');
+  assert.equal(light(2.1).level, 'warn');
+  assert.match(light(2.1, 0).reason, /angenommenes Soll 5 K/);
+  assert.equal(light(10, 8).level, 'good');
+  assert.equal(light(12, 8).level, 'warn');
+  assert.equal(light(12.1, 8).level, 'bad');
+});
+
+test('uses the last WP010 setting before the range and ignores later settings', () => {
+  const end = '2026-01-01T00:02:00.000Z';
+  const samples = [
+    row('27007500001', 'Einstellung', '2025-12-31T23:59:00Z', 3, 'K'),
+    row('27007500001', 'Einstellung', '2026-01-01T00:03:00Z', 5, 'K'),
+    row('flow', 'Vorlauftemperatur', end, 30, '°C'),
+    row('return', 'Rücklauftemperatur', end, 27.9, '°C')
+  ];
+  const current = calculateAnalytics(samples, from, end);
+  const result = compareAnalytics(current, current, samples, [], false);
+  assert.equal(result.liveMetrics.spread.trafficLight.level, 'good');
+  assert.match(result.liveMetrics.spread.trafficLight.reason, /Soll WP010: 3 K/);
 });
 
 test('does not count combined WP and EHZ power as separate heater consumption', () => {
