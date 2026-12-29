@@ -60,6 +60,13 @@ test('HTTP API serves demo telemetry, analytics, settings, and CSV export', asyn
   assert.ok(status.latestSampleAt);
   assert.ok(status.earliestSampleAt);
   assert.ok(Date.parse(status.earliestSampleAt) < Date.parse(status.latestSampleAt));
+  const badge = await (await fetch(`${base}/api/badge`)).json();
+  assert.deepEqual(Object.keys(badge), ['state', 'mode', 'headline', 'detail', 'operatingMode', 'latestSampleAt',
+    'powerKw', 'jaz', 'collectorStatus', 'collectorMessage', 'ongoingGapMinutes', 'badAlertCount', 'topAlert']);
+  assert.equal(badge.mode, 'demo');
+  assert.equal(badge.collectorStatus, 'demo');
+  assert.equal(badge.state, badge.badAlertCount ? 'alert' : 'ok');
+  assert.equal(badge.ongoingGapMinutes, 0);
   const values = await (await fetch(`${base}/api/parameters`)).json();
   assert.ok(values.length >= 10);
   assert.ok(values.some((value) => value.name === 'Außentemperatur'));

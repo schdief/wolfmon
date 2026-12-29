@@ -7,6 +7,7 @@ import {
   calculateAnalytics, compareAnalytics, cyclingRate, isOperatingParameter, isStartParameter, isSummaryParameter,
   operatingState, resolveRange, restorePollSamples
 } from './analytics.js';
+import { buildBadge } from './badge.js';
 import { getBuildingProfile, resetBuildingProfile, saveBuildingProfile } from './building-profile.js';
 import { appConfig, loadEnv } from './config.js';
 import {
@@ -147,6 +148,50 @@ function readPeriod({ from, to }, priceCents, parameterIds) {
   return { rows, analytics };
 }
 
+function currentOperatingState() {
+  const readings = latestParameters(db, parameterIdsFor(db, isOperatingParameter));
+  return operatingState(readings.map((row) => ({ ...row, at: row.sampledAt })), -Infinity, Date.now());
+}
+
+let badgeCache = null;
+
+function currentBadge(maxAgeMs = 30000, now = new Date()) {
+  const latestSampleAt = latestSampleTime(db);
+  const run = config.demo ? null : collectorStatus(db);
+  const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
+    .map((part) => String(part).padStart(2, '0')).join('-');
+  const key = [activeDatabasePath, config.demo, today, latestSampleAt, run?.status, run?.finishedAt].join('|');
+  if (badgeCache?.key === key && now.getTime() - badgeCache.at < maxAgeMs) return badgeCache.badge;
+
+  const range = resolveRange(today, null, now);
+  const priceCents = Number(getSetting(db, 'electricityPriceCents', '35'));
+  const { rows, analytics } = readPeriod(range, priceCents, parameterIdsFor(db, isSummaryParameter));
+  // No traffic light turns red because of the previous period, so skip reading it.
+  const summary = compareAnalytics(analytics, analytics, rows, [], false, getBuildingProfile(db));
+  const badge = buildBadge({
+    ...currentOperatingState(),
+    mode: config.demo ? 'demo' : 'live',
+    summary,
+    latestSampleAt,
+    collector: config.demo ? { status: 'demo' } : {
+      status: run?.status ?? 'starting',
+      message: run?.message ? redactSecrets(run.message, config) : null
+    },
+    now: now.getTime()
+  });
+  badgeCache = { key, at: now.getTime(), badge };
+  return badge;
+}
+
+// Computing takes >100 ms on a UDM, so refresh ahead of requests (after each poll and before expiry).
+setInterval(() => {
+  try {
+    currentBadge(25000);
+  } catch (error) {
+    console.error('Badge refresh failed:', redactSecrets(error.message, config));
+  }
+}, 2000).unref();
+
 async function handleApi(request, response, url) {
   if (url.pathname.startsWith('/api/sensors/')) return sensors.handle(request, response, url, readJson, send);
   if (request.method === 'GET' && url.pathname === '/api/rooms') {
@@ -156,12 +201,12 @@ async function handleApi(request, response, url) {
   if (request.method === 'GET' && url.pathname === '/api/health') {
     return send(response, 200, { ok: true });
   }
+  if (request.method === 'GET' && url.pathname === '/api/badge') {
+    return send(response, 200, currentBadge());
+  }
   if (request.method === 'GET' && url.pathname === '/api/status') {
     const status = collectorStatus(db);
-    const readings = latestParameters(db, parameterIdsFor(db, isOperatingParameter));
-    const { operatingMode, faultCode } = operatingState(
-      readings.map((row) => ({ ...row, at: row.sampledAt })), -Infinity, Date.now()
-    );
+    const { operatingMode, faultCode } = currentOperatingState();
     return send(response, 200, {
       operatingMode, faultCode,
       mode: config.demo ? 'demo' : 'live',

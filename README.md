@@ -72,6 +72,16 @@ Smartset schützt den Portalzugriff vor zu häufigen Anmeldungen und fehlerhafte
 
 SQLite-Dateien liegen standardmäßig unter `data/`. Der Demo-Modus verwendet ausdrücklich eine separate DB; zum Löschen der Beispieldaten Wolfmon anhalten und nur `data/wolfmon-demo.db*` entfernen.
 
+## Status-Badge für andere Apps
+
+`GET /api/badge` liefert eine kompakte Bewertung des heutigen Tages (im Hintergrund nach neuen Daten bzw. spätestens nach 30 Sekunden aktualisiert):
+
+- `collector_issue`: nur im Live-Modus, wenn der letzte Abruf fehlschlug oder seit mehr als 5,5 Minuten keine Daten ankamen (bzw. noch keine vorliegen).
+- `alert`: Störcode, Durchflussmangel oder mindestens eine rote Kennzahl.
+- `ok`: sonst; gelbe Hinweise ändern den Zustand nicht.
+
+Weitere Felder: `mode`, `headline`, `detail`, `operatingMode`, `latestSampleAt`, `powerKw`, `jaz`, `collectorStatus`, `collectorMessage`, `ongoingGapMinutes`, `badAlertCount`, `topAlert`.
+
 ## iPhone und iPad im WLAN
 
 Auf dem Mac oder der UDM `HOST=0.0.0.0` setzen und im Safari des Geräts die Serveradresse öffnen. Für die Home-Bildschirm-Installation und den Offline-App-Shell benötigt iOS/iPadOS einen vertrauenswürdigen HTTPS-Endpunkt; HTTP im lokalen Netz reicht dafür nicht. Wolfmon kann direkt TLS terminieren, wenn ein für den Gerätenamen vertrauenswürdiges Zertifikat vorliegt:
