@@ -688,6 +688,10 @@ test('CHA operating mode overrides valve, standby and normal heating thresholds'
     [6, 27, 'good'], [4, 30, 'bad'], [15, 0, 'neutral'], [10, 16, 'good']]) {
     assert.equal(evaluate(code, value).liveMetrics.flowRate.trafficLight.level, level);
   }
+  assert.match(evaluate(6, 26.8).liveMetrics.flowRate.trafficLight.reason,
+    /Knapp unter Wolf-Abtaumindestwert 27 l\/min.*Messgenauigkeit/);
+  assert.match(evaluate(6, 26.4).liveMetrics.flowRate.trafficLight.reason, /Unter Wolf-Abtaumindestwert/);
+  assert.match(evaluate(6, 27).liveMetrics.flowRate.trafficLight.reason, /27 l\/min erreicht/);
 });
 
 test('counts transitions into defrost, not baseline, repeated observations or later events', () => {

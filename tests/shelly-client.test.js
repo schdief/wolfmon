@@ -107,6 +107,7 @@ test('advisor names the leading room and links frequent cycling only to qualifyi
   const hints = roomHints(rooms, 9);
   assert.match(hints[0].text, /Führungsraum Bad/);
   assert.match(hints[1].text, /Takten.*A, B/);
+  assert.equal(hints[1].category, 'room');
 });
 
 test('configuration permits private same-origin HTTP and HTTPS but rejects cross-origin writes', () => {

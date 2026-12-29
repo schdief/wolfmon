@@ -1,5 +1,5 @@
 import { renderRooms, sensorSettings } from './rooms.js';
-import { uniqueHighlights } from './highlights.js';
+import { collectHighlights } from './highlights.js';
 
 const $ = (selector) => document.querySelector(selector);
 const state = { status: null, summary: null, curve: null, parameters: [], from: '', to: '', price: 35, liveConfigLoaded: false, profileLoaded: false, buildingProfile: null };
@@ -60,21 +60,13 @@ function selectTab(tab) {
 
 function renderHighlights() {
   if (!state.summary || !state.curve) return;
-  const entries = [];
-  for (const [name, metric] of Object.entries({ ...state.summary.metrics, ...state.summary.liveMetrics })) {
-    if (['bad', 'warn'].includes(metric?.trafficLight?.level)) {
-      entries.push({ level: metric.trafficLight.level, text: metric.trafficLight.reason || name });
-    }
-  }
-  for (const hint of state.curve.recommendations ?? []) {
-    if (['bad', 'warn'].includes(hint.level)) entries.push(hint);
-  }
-  if (state.status?.faultCode > 0) entries.unshift({ level: 'bad', text: `Störcode ${state.status.faultCode}` });
-  const unique = uniqueHighlights(entries);
+  const unique = collectHighlights(state.summary, state.curve, state.status);
   const nodes = unique.map((entry) => {
     const node = document.createElement('div');
     node.className = `curve-hint ${entry.level}`;
-    node.textContent = entry.text;
+    const title = document.createElement('strong');
+    title.textContent = `${entry.label}:`;
+    node.append(title, document.createTextNode(` ${entry.text}`));
     return node;
   });
   if (!nodes.length) {

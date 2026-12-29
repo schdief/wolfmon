@@ -927,6 +927,7 @@ function trafficForFlow(value, pump, compressor, mode) {
   const detail = `${formatted.format(value)} l/min (${formatted.format(value * 60)} l/h)`;
   if (mode?.isDefrost) {
     if (value >= 27) return trafficLight('good', `${detail} – Wolf-Abtaumindestwert 27 l/min erreicht.`);
+    if (value >= 26.5) return trafficLight('warn', `${detail} – Knapp unter Wolf-Abtaumindestwert 27 l/min (1.620 l/h); Messgenauigkeit beachten.`);
     return trafficLight(value >= 20 ? 'warn' : 'bad', `${detail} – Unter Wolf-Abtaumindestwert 27 l/min (1.620 l/h).`);
   }
   if (value >= 16) return trafficLight('good', `${detail} – ≥ 16 l/min (Nennwert CHA-07: 20 l/min bei 5 K).`);

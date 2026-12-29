@@ -110,14 +110,14 @@ export function roomHints(rooms, startsPerDay) {
   if (lead) {
     const { targetTemperatureC, temperatureC } = lead.averages;
     const target = targetTemperatureC == null ? 'kein Sollwert' : `Soll ${targetTemperatureC.toLocaleString('de-DE')} °C`;
-    hints.push({ level: 'neutral', text: `Führungsraum ${lead.roomName}: Ø ${temperatureC.toLocaleString('de-DE')} °C, ${target}. Vor einer Absenkung der Heizkurve prüfen, ob dieser Raum warm genug bleibt.` });
+    hints.push({ category: 'room', level: 'neutral', text: `Führungsraum ${lead.roomName}: Ø ${temperatureC.toLocaleString('de-DE')} °C, ${target}. Vor einer Absenkung der Heizkurve prüfen, ob dieser Raum warm genug bleibt.` });
   }
   const throttled = rooms.filter(({ source, averages: a }) => source === 'tado' && (
     (Number.isFinite(a.heatingDemandPct) && a.heatingDemandPct < 25)
     || (Number.isFinite(a.targetTemperatureC) && Number.isFinite(a.temperatureC) && a.temperatureC >= a.targetTemperatureC + 0.5)
   ));
   if (startsPerDay > 8 && throttled.length) {
-    hints.push({ level: 'warn', text: `Häufiges Takten (${startsPerDay.toFixed(1).replace('.', ',')} Starts/Tag). ${throttled.map((room) => room.roomName).join(', ')}: Ø Heizbedarf unter 25 % oder mindestens 0,5 °C über Soll. Gedrosselte Heizkreise können das Takten begünstigen. Durchfluss und Heizkurve gemeinsam prüfen.` });
+    hints.push({ category: 'room', level: 'warn', text: `Häufiges Takten (${startsPerDay.toFixed(1).replace('.', ',')} Starts/Tag). ${throttled.map((room) => room.roomName).join(', ')}: Ø Heizbedarf unter 25 % oder mindestens 0,5 °C über Soll. Gedrosselte Heizkreise können das Takten begünstigen. Durchfluss und Heizkurve gemeinsam prüfen.` });
   }
   return hints;
 }
