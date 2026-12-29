@@ -1,4 +1,5 @@
 import { renderRooms, sensorSettings } from './rooms.js';
+import { uniqueHighlights } from './highlights.js';
 
 const $ = (selector) => document.querySelector(selector);
 const state = { status: null, summary: null, curve: null, parameters: [], from: '', to: '', price: 35, liveConfigLoaded: false, profileLoaded: false, buildingProfile: null };
@@ -69,8 +70,7 @@ function renderHighlights() {
     if (['bad', 'warn'].includes(hint.level)) entries.push(hint);
   }
   if (state.status?.faultCode > 0) entries.unshift({ level: 'bad', text: `Störcode ${state.status.faultCode}` });
-  const unique = [...new Map(entries.map((entry) => [entry.text, entry])).values()]
-    .sort((a, b) => Number(b.level === 'bad') - Number(a.level === 'bad'));
+  const unique = uniqueHighlights(entries);
   const nodes = unique.map((entry) => {
     const node = document.createElement('div');
     node.className = `curve-hint ${entry.level}`;
@@ -245,14 +245,16 @@ function renderSummary(data) {
     : `${nf.format(heatBenchmark.percentOfTarget)} % vom KfW-55-Soll · ${nf.format(heatBenchmark.actualKwh)} / ${nf.format(heatBenchmark.targetKwh)} kWh Wärme`;
   $('#heat-heating-kpi').textContent = data.heatHeatingAvailable
     ? `${nf.format(data.heatHeatingKwh)} kWh` : '–';
-  $('#heat-heating-target').textContent = data.heatCountersUnchanged ? 'Zähler noch nicht aktualisiert' : insufficientCoverage
+  $('#heat-heating-method').textContent = data.heatSplitMethod ?? '';
+  $('#heat-heating-target').textContent = data.heatCountersUnchanged && !data.heatHeatingAvailable ? 'Zähler noch nicht aktualisiert' : insufficientCoverage
     ? 'Noch zu wenig Messzeit im gewählten Zeitraum'
     : heatHeatingBenchmark?.percentOfTarget == null
       ? 'Kein Wärmemengenzähler für Heizen verfügbar'
       : `${nf.format(heatHeatingBenchmark.percentOfTarget)} % vom KfW-55-Soll · ${nf.format(heatHeatingBenchmark.actualKwh)} / ${nf.format(heatHeatingBenchmark.targetKwh)} kWh`;
   $('#heat-hot-water-kpi').textContent = data.heatHotWaterAvailable
     ? `${nf.format(data.heatHotWaterKwh)} kWh` : '–';
-  $('#heat-hot-water-target').textContent = data.heatCountersUnchanged ? 'Zähler noch nicht aktualisiert' : insufficientCoverage
+  $('#heat-hot-water-method').textContent = data.heatSplitMethod ?? '';
+  $('#heat-hot-water-target').textContent = data.heatCountersUnchanged && !data.heatHotWaterAvailable ? 'Zähler noch nicht aktualisiert' : insufficientCoverage
     ? 'Noch zu wenig Messzeit im gewählten Zeitraum'
     : heatHotWaterBenchmark?.percentOfTarget == null
       ? 'Kein Wärmemengenzähler für Warmwasser verfügbar'

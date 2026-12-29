@@ -131,6 +131,55 @@ test('uses one thermal sensor when heat counters are unchanged and waits when no
   assert.match(compared.metrics.heatHeatingKwh.trafficLight.reason, /Zähler noch nicht aktualisiert/);
 });
 
+test('splits integrated heat at mode transitions and excludes defrost without crossing gaps', () => {
+  const end = '2026-01-01T01:00:00.000Z';
+  const at = (m) => new Date(Date.parse(from) + m * 60000).toISOString();
+  const samples = [];
+  for (let minute = 0; minute <= 60; minute++) {
+    samples.push(row('hz', 'Energiemenge HZ', at(minute), 100, 'kWh'),
+      row('ww', 'Energiemenge WW', at(minute), 50, 'kWh'),
+      row('power', 'Leistungsaufnahme', at(minute), 1, 'kW'),
+      row('heat', 'Heizleistung', at(minute), 3, 'kW'));
+  }
+  samples.push(row('mode', 'Betriebsart Heizgerät', at(0), 10),
+    row('mode', 'Betriebsart Heizgerät', at(20.5), 8),
+    row('mode', 'Betriebsart Heizgerät', at(40), 6),
+    row('mode', 'Betriebsart Heizgerät', at(50), 7),
+    row('valve', '3WUV HZ/WW 3-Wege-Umschaltventil', at(0), 0));
+  const result = calculateAnalytics(samples, from, end);
+  assert.equal(result.heatEnergyKwh, 3);
+  assert.equal(result.heatHeatingKwh, 1.03);
+  assert.equal(result.heatHotWaterKwh, 1.48);
+  assert.equal(result.heatHeatingAvailable, true);
+  assert.equal(result.heatHotWaterAvailable, true);
+  assert.equal(result.heatSplitMethod, 'integriert (nach Betriebsart)');
+  assert.equal(result.series[0].heatHeatingKwh, 1.025);
+  assert.equal(result.series[0].heatHotWaterKwh, 1.475);
+  const comparison = compareAnalytics(result, result, samples, [], false);
+  assert.notEqual(comparison.metrics.heatHeatingKwh.trafficLight.reason, 'Zähler noch nicht aktualisiert.');
+  const valveOnly = samples.filter((r) => r.id !== 'mode');
+  valveOnly.push(row('valve', '3WUV HZ/WW 3-Wege-Umschaltventil', at(30), 1));
+  const valveResult = calculateAnalytics(valveOnly, from, end);
+  assert.equal(valveResult.heatHeatingKwh, 1.5);
+  assert.equal(valveResult.heatHotWaterKwh, 1.5);
+  const unknownStart = samples.filter((r) => r.id !== 'valve' && !(r.id === 'mode' && r.value === 10));
+  assert.equal(calculateAnalytics(unknownStart, from, end).heatHeatingAvailable, false);
+  const unknownMode = samples.map((r) => r.id === 'mode' && r.value === 10 ? { ...r, value: 99 } : r);
+  assert.equal(calculateAnalytics(unknownMode, from, end).heatHeatingAvailable, false);
+  const gap = samples.filter((r) => r.id !== 'heat' || Date.parse(r.at) < Date.parse(at(10)) || Date.parse(r.at) > Date.parse(at(20)));
+  assert.ok(calculateAnalytics(gap, from, end).heatHeatingKwh < result.heatHeatingKwh);
+});
+
+test('formats JAZ assessment in German and explains both profile thresholds', () => {
+  const samples = [row('power', 'Leistungsaufnahme', from, 1, 'kW'),
+    row('power', 'Leistungsaufnahme', '2026-01-01T00:01:00Z', 1, 'kW'),
+    row('heat', 'Heizleistung', from, 3.7, 'kW'),
+    row('heat', 'Heizleistung', '2026-01-01T00:01:00Z', 3.7, 'kW')];
+  const current = calculateAnalytics(samples, from, '2026-01-01T00:01:00Z');
+  const reason = compareAnalytics(current, current, samples, [], false).metrics.jaz.trafficLight.reason;
+  assert.match(reason, /JAZ 3,7.*DIN-Nachweis \(3,31\).*Praxisziel \(4,2\)/);
+});
+
 test('handles null units on Wolf counters, frequency, and power samples', () => {
   const to = '2026-01-01T00:01:00.000Z';
   const samples = [

@@ -444,7 +444,7 @@ export function calculateAnalytics(inputSamples, fromIso, toIso, priceCents = 0,
     ), 0);
   const heatHeatingUsesThermalFallback = !heatCountersInRange.length
     && thermalReadingsInRange.some((sensor) => hasSampleInterval(sensor, options.maxGapMs ?? 5 * 60000));
-  const heatHeatingKwhPrecise = heatHeatingCountersInRange.length
+  let heatHeatingKwhPrecise = heatHeatingCountersInRange.length
     ? heatHeatingCountersInRange.reduce((sum, sample) => sum + counterDelta(
       byId.get(sample.id), from, to
     ), 0)
@@ -453,7 +453,7 @@ export function calculateAnalytics(inputSamples, fromIso, toIso, priceCents = 0,
         byId.get(sample.id), from, to, options.maxGapMs ?? 5 * 60000
       ), 0)
       : 0;
-  const heatHotWaterKwhPrecise = heatHotWaterCountersInRange.reduce((sum, sample) => sum + counterDelta(
+  let heatHotWaterKwhPrecise = heatHotWaterCountersInRange.reduce((sum, sample) => sum + counterDelta(
     byId.get(sample.id), from, to
   ), 0);
   let heatHeatingAvailable = heatHeatingCountersInRange.length > 0 || heatHeatingUsesThermalFallback;
@@ -509,6 +509,24 @@ export function calculateAnalytics(inputSamples, fromIso, toIso, priceCents = 0,
     : to - from <= 45 * 86400000 ? 'day'
       : to - from <= 200 * 86400000 ? 'week' : 'month';
   const bucketMap = new Map();
+  const splitEvents = samples.filter((sample) => isOperatingMode(sample) || /3wuv.*hz\/ww/i.test(key(sample)))
+    .map((sample) => ({ at: Date.parse(sample.at), value: sample.value, mode: isOperatingMode(sample) }))
+    .filter((event) => Number.isFinite(event.at)).sort((a, b) => a.at - b.at);
+  let splitIndex = 0;
+  let activeMode = null;
+  let valve = null;
+  let classifiedMs = 0;
+  let unclassifiedMs = 0;
+  const advanceSplit = (at) => {
+    while (splitIndex < splitEvents.length && splitEvents[splitIndex].at <= at) {
+      const event = splitEvents[splitIndex++];
+      if (event.mode) activeMode = decodeMode(event.value);
+      else {
+        const n = asNumber(event.value);
+        valve = n === 0 || n === 1 ? n : null;
+      }
+    }
+  };
   const emptyBucket = () => ({ heat: 0, heatHeating: 0, heatHotWater: 0, power: 0, starts: 0 });
   for (const sample of [...heatCounters, ...measuredCounters, ...startCounters, ...frequencySensors]) {
     const ms = new Date(sample.at).getTime();
@@ -544,7 +562,7 @@ export function calculateAnalytics(inputSamples, fromIso, toIso, priceCents = 0,
   if (heatHeatingCountersInRange.length && !countersUnchanged) energySeries(heatHeatingCountersInRange, 'heatHeating');
   if (heatHotWaterCountersInRange.length && !countersUnchanged) energySeries(heatHotWaterCountersInRange, 'heatHotWater');
   if (measuredCounters.length) energySeries(measuredCounters, 'power');
-  const integrateSeries = (rows, target) => {
+  const integrateSeries = (rows, target, splitByMode = false) => {
     for (const sensor of rows) {
       const points = byId.get(sensor.id)
         .map((row) => ({ ...row, ms: new Date(row.at).getTime(), number: asNumber(row.value) }))
@@ -557,15 +575,30 @@ export function calculateAnalytics(inputSamples, fromIso, toIso, priceCents = 0,
         let cursor = Math.max(a.ms, from);
         const finish = Math.min(b.ms, to);
         while (cursor < finish) {
+          if (splitByMode) advanceSplit(cursor);
           const bucketAt = bucketStart(cursor, mode);
           const nextBoundary = nextBucketStart(bucketAt, mode);
-          const segmentEnd = Math.min(finish, nextBoundary > cursor ? nextBoundary : finish);
+          const nextEvent = splitByMode ? splitEvents[splitIndex]?.at ?? Infinity : Infinity;
+          const segmentEnd = Math.min(finish, nextBoundary > cursor ? nextBoundary : finish, nextEvent);
           const t0 = (cursor - a.ms) / gap;
           const t1 = (segmentEnd - a.ms) / gap;
           const startKw = powerKw(a.number + (b.number - a.number) * t0, a.unit);
           const endKw = powerKw(a.number + (b.number - a.number) * t1, b.unit);
           const bucket = bucketMap.get(bucketAt) ?? emptyBucket();
-          bucket[target] += Math.max(0, (startKw + endKw) / 2) * (segmentEnd - cursor) / 3600000;
+          const energy = Math.max(0, (startKw + endKw) / 2) * (segmentEnd - cursor) / 3600000;
+          bucket[target] += energy;
+          if (splitByMode) {
+            const phase = activeMode ? (activeMode.isHeating ? 'heatHeating'
+              : activeMode.isHotWater ? 'heatHotWater'
+                : modeLabels.has(activeMode.code) ? 'other' : null)
+              : valve === 0 ? 'heatHeating' : valve === 1 ? 'heatHotWater' : null;
+            if (phase === 'heatHeating' || phase === 'heatHotWater') {
+              bucket[phase] += energy;
+              if (phase === 'heatHeating') heatHeatingKwhPrecise += energy;
+              else heatHotWaterKwhPrecise += energy;
+              classifiedMs += segmentEnd - cursor;
+            } else if (phase === null) unclassifiedMs += segmentEnd - cursor;
+          }
           bucketMap.set(bucketAt, bucket);
           cursor = segmentEnd;
         }
@@ -573,7 +606,13 @@ export function calculateAnalytics(inputSamples, fromIso, toIso, priceCents = 0,
     }
   };
   if (!heatCountersInRange.length || integratedHeat > 0) {
-    integrateSeries(thermalReadingsInRange, 'heat');
+    if (integratedHeat > 0) {
+      heatHeatingKwhPrecise = heatHotWaterKwhPrecise = 0;
+    }
+    integrateSeries(thermalReadingsInRange, 'heat', integratedHeat > 0);
+    if (integratedHeat > 0 && classifiedMs > 0 && unclassifiedMs === 0) {
+      heatHeatingAvailable = heatHotWaterAvailable = true;
+    }
     if (!heatCountersInRange.length) integrateSeries(thermalReadingsInRange, 'heatHeating');
   }
   if (!measuredCounters.length) integrateSeries(powerReadingsInRange, 'power');
@@ -657,6 +696,7 @@ export function calculateAnalytics(inputSamples, fromIso, toIso, priceCents = 0,
     heatHotWaterKwhPrecise,
     heatHotWaterAvailable,
     heatCountersUnchanged: countersUnchanged,
+    heatSplitMethod: countersUnchanged && integratedHeat > 0 && heatHeatingAvailable ? 'integriert (nach Betriebsart)' : null,
     profileHeatEnergyKwh: Number(profileHeatEnergyKwh.toFixed(2)),
     profileHeatEnergyKwhPrecise: profileHeatEnergyKwh,
     profileHeatAvailable,
@@ -727,9 +767,10 @@ function trafficForJaz(value, profile, outdoorC) {
     if (value >= 2.8) return trafficLight('warn', `JAZ 2,8–3,49; ${condition}.`);
     return trafficLight('bad', `JAZ < 2,8; ${condition}.`);
   }
-  if (value >= profile.targetJazGood) return trafficLight('good', `JAZ ≥ ${profile.targetJazGood.toFixed(1)} (KfW-55-FBH-Ziel).`);
-  if (value >= profile.referenceJazDin) return trafficLight('warn', `JAZ ${profile.referenceJazDin.toFixed(2)}–${(profile.targetJazGood - 0.01).toFixed(2)}; über DIN-Nachweis, unter Praxisziel.`);
-  return trafficLight('bad', `JAZ < ${profile.referenceJazDin.toFixed(2)} (DIN-Nachweis).`);
+  const format = (number) => new Intl.NumberFormat('de-DE', { maximumFractionDigits: 2 }).format(number);
+  if (value >= profile.targetJazGood) return trafficLight('good', `JAZ ${format(value)} · mindestens KfW-55-Praxisziel (${format(profile.targetJazGood)}).`);
+  if (value >= profile.referenceJazDin) return trafficLight('warn', `JAZ ${format(value)} · mindestens DIN-Nachweis (${format(profile.referenceJazDin)}), unter KfW-55-Praxisziel (${format(profile.targetJazGood)}).`);
+  return trafficLight('bad', `JAZ ${format(value)} · unter DIN-Nachweis (${format(profile.referenceJazDin)}).`);
 }
 
 function trafficForTargetRatio(percent, metricName) {
@@ -1073,14 +1114,14 @@ export function compareAnalytics(current, previous, currentSamples, previousSamp
     : !current.profileHeatAvailable
       ? trafficLight('neutral', 'Kein Wärmemesswert für den Zeitraum verfügbar.')
       : trafficForTargetRatio(heatTargetPct, 'Wärmemenge');
-  metrics.heatHeatingKwh.trafficLight = current.heatCountersUnchanged
+  metrics.heatHeatingKwh.trafficLight = current.heatCountersUnchanged && !current.heatHeatingAvailable
     ? trafficLight('neutral', 'Zähler noch nicht aktualisiert.')
     : !sampleSpanSufficient
     ? trafficLight('neutral', 'Noch zu wenig Messzeit im gewählten Zeitraum.')
     : !current.heatHeatingAvailable
       ? trafficLight('neutral', 'Kein Wärmemesswert für Heizen im Zeitraum verfügbar.')
       : trafficForTargetRatio(heatHeatingTargetPct, 'Heizen');
-  metrics.heatHotWaterKwh.trafficLight = current.heatCountersUnchanged
+  metrics.heatHotWaterKwh.trafficLight = current.heatCountersUnchanged && !current.heatHotWaterAvailable
     ? trafficLight('neutral', 'Zähler noch nicht aktualisiert.')
     : !sampleSpanSufficient
     ? trafficLight('neutral', 'Noch zu wenig Messzeit im gewählten Zeitraum.')

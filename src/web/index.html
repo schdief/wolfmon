@@ -4,6 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#f4f3ee" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="description" content="Wolf Wärmepumpe: Stromverbrauch, Wärmemenge, JAZ und Stromkosten im Blick." />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="stylesheet" href="/style.css" />
@@ -21,7 +23,7 @@
         <div class="top-actions">
           <span id="mode-badge" class="mode-badge">Verbinde …</span>
           <button id="refresh-button" class="icon-button" aria-label="Daten aktualisieren" title="Daten aktualisieren">↻</button>
-          <button id="settings-button" class="icon-button" aria-label="Einstellungen" title="Einstellungen">⚙</button>
+          <button id="settings-button" class="icon-button" aria-label="Einstellungen" title="Einstellungen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2" fill="var(--surface)"/><circle cx="16" cy="12" r="2" fill="var(--surface)"/><circle cx="9" cy="18" r="2" fill="var(--surface)"/></svg></button>
         </div>
       </header>
 
@@ -53,7 +55,6 @@
           </div>
           <div class="date-range">
             <label>Von <input id="date-from" type="date" /></label>
-            <span aria-hidden="true">–</span>
             <label>Bis <input id="date-to" type="date" /></label>
             <button id="apply-range" class="quiet-button">Anwenden</button>
           </div>
@@ -97,7 +98,7 @@
             <small id="cost-trend" class="trend-label">Kein Vorzeitraum</small>
           </article>
           <article class="kpi-card jaz-card">
-            <span class="kpi-icon blue">✳</span>
+            <span class="kpi-icon blue"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4"/></svg></span>
             <span class="kpi-label">Jahresarbeitszahl</span>
             <strong id="jaz-kpi">–</strong>
             <small id="heat-kpi">Wärmemenge – kWh</small>
@@ -117,6 +118,7 @@
             <span class="kpi-icon blue">⌂</span>
             <span class="kpi-label">Wärme Heizen</span>
             <strong id="heat-heating-kpi">–</strong>
+            <small id="heat-heating-method"></small>
             <small id="heat-heating-target" class="kfw-benchmark">KfW-55-Soll wird geladen</small>
             <span id="heat-heating-light" class="traffic-light neutral">Neutral</span>
             <small id="heat-heating-trend" class="trend-label">Kein Vorzeitraum</small>
@@ -125,6 +127,7 @@
             <span class="kpi-icon orange">◉</span>
             <span class="kpi-label">Wärme Warmwasser</span>
             <strong id="heat-hot-water-kpi">–</strong>
+            <small id="heat-hot-water-method"></small>
             <small id="heat-hot-water-target" class="kfw-benchmark">KfW-55-Soll wird geladen</small>
             <span id="heat-hot-water-light" class="traffic-light neutral">Neutral</span>
             <small id="heat-hot-water-trend" class="trend-label">Kein Vorzeitraum</small>
