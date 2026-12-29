@@ -91,6 +91,9 @@ test('HTTP API serves demo telemetry, analytics, settings, and CSV export', asyn
   assert.ok(summary.series.length > 0);
   assert.equal(summary.dataGaps.count, 0);
   assert.ok(summary.compressorStarts > 0);
+  assert.equal(summary.compressorRunTimeSeriesMethod, 'Frequenz-Laufzeit');
+  assert.ok(summary.series.some((point) => point.compressorRunMinutes > 0 && point.compressorRunHours > 0));
+  assert.ok(summary.series.some((point) => point.averageRunTimeMinutes > 0));
   assert.ok(summary.metrics.jaz.trafficLight.label);
   assert.ok(summary.metrics.consumptionKwh.trend.label);
   assert.equal(summary.previousPeriod.available, true);

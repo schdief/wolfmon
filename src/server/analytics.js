@@ -187,7 +187,7 @@ function counterDelta(samples, from, to) {
   return total;
 }
 
-function frequencyStarts(samples, from, to) {
+function frequencyStarts(samples, from, to, maxGapMs = 5 * 60000) {
   const rows = samples
     .map((sample) => ({ ...sample, ms: new Date(sample.at).getTime(), number: asNumber(sample.value) }))
     .filter((sample) => sample.number !== null)
@@ -196,9 +196,9 @@ function frequencyStarts(samples, from, to) {
   let previous = null;
   let runHours = 0;
   for (const row of rows) {
-    if (previous && row.ms > previous.ms && row.ms - previous.ms <= 5 * 60000
+    if (previous && row.ms > previous.ms && row.ms - previous.ms <= maxGapMs
       && previous.number <= 0 && row.number > 0 && row.ms >= from && row.ms <= to) starts += 1;
-    if (previous && row.ms > previous.ms && row.ms - previous.ms <= 5 * 60000
+    if (previous && row.ms > previous.ms && row.ms - previous.ms <= maxGapMs
       && previous.number > 0 && row.ms > from && previous.ms < to) {
       runHours += (Math.min(row.ms, to) - Math.max(previous.ms, from)) / 3600000;
     }
@@ -486,7 +486,7 @@ export function calculateAnalytics(inputSamples, fromIso, toIso, priceCents = 0,
     if (integratedHeat > 0) heatEnergyKwh = profileHeatEnergyKwh = integratedHeat;
   }
 
-  const frequency = frequencyStarts(byId.get(frequencySensors[0]?.id) ?? [], from, to);
+  const frequency = frequencyStarts(byId.get(frequencySensorsInRange[0]?.id) ?? [], from, to, options.maxGapMs);
   const counterStarts = startCountersInRange.length
     ? startCountersInRange.reduce((sum, sample) => sum + counterDelta(
       byId.get(sample.id), from, to
@@ -528,14 +528,14 @@ export function calculateAnalytics(inputSamples, fromIso, toIso, priceCents = 0,
       }
     }
   };
-  const emptyBucket = () => ({ heat: 0, heatHeating: 0, heatHotWater: 0, power: 0, starts: 0 });
-  for (const sample of [...heatCounters, ...measuredCounters, ...startCounters, ...frequencySensors]) {
+  const emptyBucket = () => ({ heat: 0, heatHeating: 0, heatHotWater: 0, power: 0, starts: 0, runHours: 0 });
+  for (const sample of [...heatCounters, ...measuredCounters, ...startCounters, ...frequencySensors, ...compressorHoursCounters]) {
     const ms = new Date(sample.at).getTime();
     if (ms >= from && ms <= to && !bucketMap.has(bucketStart(ms, mode))) {
       bucketMap.set(bucketStart(ms, mode), emptyBucket());
     }
   }
-  const energySeries = (rows, target) => {
+  const energySeries = (rows, target, convert = energyToKwh) => {
     for (const sample of rows) {
       const points = byId.get(sample.id)
         .map((row) => ({ ...row, ms: new Date(row.at).getTime(), number: asNumber(row.value) }))
@@ -552,7 +552,7 @@ export function calculateAnalytics(inputSamples, fromIso, toIso, priceCents = 0,
           const idx = bucketStart(cursor, mode);
           const segmentEnd = Math.min(finish, nextBucketStart(idx, mode));
           const bucket = bucketMap.get(idx) ?? emptyBucket();
-          bucket[target] += energyToKwh(delta, row.unit) * (segmentEnd - cursor) / (row.ms - previous.ms);
+          bucket[target] += convert(delta, row.unit) * (segmentEnd - cursor) / (row.ms - previous.ms);
           bucketMap.set(idx, bucket);
           cursor = segmentEnd;
         }
@@ -618,6 +618,33 @@ export function calculateAnalytics(inputSamples, fromIso, toIso, priceCents = 0,
   }
   if (!measuredCounters.length) integrateSeries(powerReadingsInRange, 'power');
 
+  const frequencySensor = frequencySensorsInRange[0];
+  if (frequencySensor) {
+    const points = byId.get(frequencySensor.id)
+      .map((row) => ({ ms: Date.parse(row.at), number: asNumber(row.value) }))
+      .filter((row) => row.number !== null && Number.isFinite(row.ms))
+      .sort((a, b) => a.ms - b.ms);
+    for (let index = 1; index < points.length; index += 1) {
+      const previous = points[index - 1];
+      const row = points[index];
+      const gap = row.ms - previous.ms;
+      if (previous.number <= 0 || gap <= 0 || gap > (options.maxGapMs ?? 5 * 60000)
+        || row.ms <= from || previous.ms >= to) continue;
+      let cursor = Math.max(previous.ms, from);
+      const finish = Math.min(row.ms, to);
+      while (cursor < finish) {
+        const bucketAt = bucketStart(cursor, mode);
+        const segmentEnd = Math.min(finish, nextBucketStart(bucketAt, mode));
+        const bucket = bucketMap.get(bucketAt) ?? emptyBucket();
+        bucket.runHours += (segmentEnd - cursor) / 3600000;
+        bucketMap.set(bucketAt, bucket);
+        cursor = segmentEnd;
+      }
+    }
+  } else if (compressorHoursInRange.length) {
+    energySeries(compressorHoursInRange, 'runHours', (value) => value);
+  }
+
   if (counterStarts !== null) {
     for (const sample of startCountersInRange) {
       const points = byId.get(sample.id)
@@ -642,14 +669,15 @@ export function calculateAnalytics(inputSamples, fromIso, toIso, priceCents = 0,
       }
     }
   } else {
-    for (const sample of frequencySensors) {
+    for (const sample of frequencySensorsInRange.slice(0, 1)) {
       const points = byId.get(sample.id)
         .map((row) => ({ ...row, ms: new Date(row.at).getTime(), number: asNumber(row.value) }))
         .filter((row) => row.number !== null).sort((a, b) => a.ms - b.ms);
       for (let index = 1; index < points.length; index += 1) {
         const previous = points[index - 1];
         const row = points[index];
-        if (row.ms - previous.ms <= 5 * 60000 && previous.number <= 0 && row.number > 0 && row.ms >= from && row.ms <= to) {
+        if (row.ms > previous.ms && row.ms - previous.ms <= (options.maxGapMs ?? 5 * 60000)
+          && previous.number <= 0 && row.number > 0 && row.ms >= from && row.ms <= to) {
           const bucket = bucketMap.get(bucketStart(row.ms, mode)) ?? emptyBucket();
           bucket.starts += 1;
           bucketMap.set(bucketStart(row.ms, mode), bucket);
@@ -679,6 +707,9 @@ export function calculateAnalytics(inputSamples, fromIso, toIso, priceCents = 0,
     heatHotWaterKwh: Number(bucket.heatHotWater.toFixed(3)),
     consumptionKwh: Number(bucket.power.toFixed(3)),
     compressorStarts: Number(bucket.starts.toFixed(2)),
+    compressorRunHours: Number(bucket.runHours.toFixed(2)),
+    compressorRunMinutes: Number((bucket.runHours * 60).toFixed(1)),
+    averageRunTimeMinutes: bucket.starts > 0 ? Number((bucket.runHours * 60 / bucket.starts).toFixed(1)) : null,
     startsPerDay: Number((bucket.starts / Math.max(0.0001, (Math.min(to, nextBucketStart(ms, mode)) - Math.max(from, ms)) / 86400000)).toFixed(2)),
     jaz: bucket.power > 0 && (!countersUnchanged || bucket.heat > 0) ? Number((bucket.heat / bucket.power).toFixed(2)) : null,
     cost: Number((bucket.power * priceCents / 100).toFixed(2))
@@ -711,6 +742,8 @@ export function calculateAnalytics(inputSamples, fromIso, toIso, priceCents = 0,
     startsPerDay: Number(startsPerDay.toFixed(2)),
     averageRunTimeMinutes: averageRunTimeMinutes == null ? null : Number(averageRunTimeMinutes.toFixed(1)),
     compressorRunTimeMethod,
+    compressorRunTimeSeriesMethod: frequencySensor ? 'Frequenz-Laufzeit'
+      : compressorHoursInRange.length ? 'Betriebsstundenzähler (verteilt)' : 'keine Daten',
     consumptionMethod: measuredCounters.length ? 'gemessen' : powerReadingsInRange.length ? 'integriert' : 'keine Daten',
     heatMethod: integratedHeat > 0 ? 'integriert (Zähler unverändert)' : heatCountersInRange.length ? 'Zähler' : thermalReadingsInRange.length ? 'integriert' : 'keine Daten',
     interval: mode,

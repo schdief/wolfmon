@@ -299,6 +299,52 @@ test('estimates starts and runtime from compressor-frequency edges only when cou
   assert.equal(result.averageRunTimeMinutes, 9.5);
 });
 
+test('splits frequency runtime across hourly boundaries, excluding outages and preferring frequency over hours', () => {
+  const at = (minute) => new Date(Date.parse(from) + minute * 60000).toISOString();
+  const samples = Array.from({ length: 121 }, (_, minute) => minute)
+    .filter((minute) => minute <= 34 || minute >= 46)
+    .map((minute) => row('frequency', 'Verdichterfrequenz', at(minute),
+      (minute >= 5 && minute < 65) || (minute >= 80 && minute < 110) ? 30 : 0, 'Hz'));
+  samples.push(row('hours', 'Betriebsstunden Verdichter', from, 100, 'h'),
+    row('hours', 'Betriebsstunden Verdichter', to, 110, 'h'));
+  const result = calculateAnalytics(samples, from, to);
+  assert.equal(result.compressorRunTimeSeriesMethod, 'Frequenz-Laufzeit');
+  assert.deepEqual(result.series.map(({ compressorRunHours, compressorRunMinutes, averageRunTimeMinutes }) =>
+    [compressorRunHours, compressorRunMinutes, averageRunTimeMinutes]),
+  [[0.72, 43, 43], [0.58, 35, 35]]);
+});
+
+test('distributes operating-hours counter deltas and resets when frequency is absent', () => {
+  const samples = [
+    row('hours', 'Betriebsstunden Verdichter', from, 10, 'h'),
+    row('hours', 'Betriebsstunden Verdichter', '2026-01-01T01:00:00.000Z', 11, 'h'),
+    row('hours', 'Betriebsstunden Verdichter', to, 0.5, 'h'),
+    row('starts', 'Verdichterstarts', from, 4, 'Starts'),
+    row('starts', 'Verdichterstarts', '2026-01-01T01:00:00.000Z', 6, 'Starts'),
+    row('starts', 'Verdichterstarts', to, 6, 'Starts')
+  ];
+  const result = calculateAnalytics(samples, from, to);
+  assert.equal(result.compressorRunTimeSeriesMethod, 'Betriebsstundenzähler (verteilt)');
+  assert.deepEqual(result.series.map(({ compressorRunHours, compressorRunMinutes, averageRunTimeMinutes }) =>
+    [compressorRunHours, compressorRunMinutes, averageRunTimeMinutes]),
+  [[1, 60, 30], [0.5, 30, null]]);
+});
+
+test('preserves frequency runtime for daily, weekly and monthly intervals and honors maxGapMs', () => {
+  const at = (minute) => new Date(Date.parse(from) + minute * 60000).toISOString();
+  const samples = [row('frequency', 'Verdichterfrequenz', at(0), 30, 'Hz'),
+    row('frequency', 'Verdichterfrequenz', at(4), 30, 'Hz'),
+    row('frequency', 'Verdichterfrequenz', at(8), 0, 'Hz')];
+  for (const [days, interval] of [[3, 'day'], [60, 'week'], [220, 'month']]) {
+    const result = calculateAnalytics(samples, from, at(days * 1440));
+    assert.equal(result.interval, interval);
+    assert.equal(result.series.reduce((sum, point) => sum + point.compressorRunMinutes, 0), 8);
+    assert.equal(result.series.find((point) => point.compressorRunMinutes > 0).averageRunTimeMinutes, null);
+    assert.equal(calculateAnalytics(samples, from, at(days * 1440), 35, { maxGapMs: 180000 })
+      .series.reduce((sum, point) => sum + point.compressorRunMinutes, 0), 0);
+  }
+});
+
 test('attaches traffic-light thresholds and a correctly polarized prior-period trend', () => {
   const current = calculateAnalytics([
     row('s0', 'S0 Stromzähler', from, 0, 'kWh'),

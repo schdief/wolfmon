@@ -121,6 +121,11 @@ h1 { margin: 0; font-size: clamp(23px, 3vw, 31px); line-height: 1.12; letter-spa
 .legend-line { width: 16px; height: 0; border-top: 2px solid #5b9b86; }
 .jaz-legend { border-color: #718ca4; }
 .starts-legend { border-color: #d68a61; }
+.runtime-legend { margin-top: 10px; white-space: normal; }
+.chart-hit { fill: transparent; cursor: pointer; }
+@media (max-width: 600px) {
+  #runtime-chart .axis-label { font-size: 19px; }
+}
 .chart-wrap { position: relative; min-height: 228px; margin-top: 12px; }
 .chart-wrap svg { display: block; width: 100%; height: auto; overflow: visible; }
 .chart-grid-line { stroke: var(--line); stroke-width: 1; stroke-dasharray: 3 5; }

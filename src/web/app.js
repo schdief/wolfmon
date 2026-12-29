@@ -129,15 +129,39 @@ function renderChart(container, points, kind) {
   }
   const width = 720;
   const height = 228;
-  const pad = { top: 18, right: kind === 'energy' || kind === 'starts' ? 60 : 28, bottom: 32, left: 43 };
+  const hasSecondary = kind !== 'jaz';
+  const hourly = state.summary?.interval === 'hour';
+  const runtimeUnit = hourly ? 'Min.' : 'Std.';
+  const runtimeFormat = new Intl.NumberFormat('de-DE', { maximumFractionDigits: hourly ? 1 : 2 });
+  const runtimeValue = (point) => hourly ? point.compressorRunMinutes : point.compressorRunHours;
+  const lineValue = (point) => kind === 'energy' ? point.cost : kind === 'starts' ? point.startsPerDay
+    : kind === 'runtime' ? point.averageRunTimeMinutes : point.jaz;
+  const pointFormatter = hourly
+    ? new Intl.DateTimeFormat('de-DE', { hour: '2-digit', minute: '2-digit' })
+    : dateFormatter;
+  const tooltipFormatter = hourly
+    ? new Intl.DateTimeFormat('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+    : dateFormatter;
+  const tooltip = (point) => {
+    const date = tooltipFormatter.format(new Date(point.at));
+    if (kind === 'energy') return `${date}: ${nf.format(point.consumptionKwh)} kWh · ${money.format(point.cost)}`;
+    if (kind === 'starts') return `${date}: ${nf.format(point.compressorStarts)} Starts · ${nf.format(point.startsPerDay)} Starts/Tag`;
+    if (kind === 'runtime') return `${date}: ${runtimeFormat.format(runtimeValue(point))} ${runtimeUnit} Laufzeit · ${point.averageRunTimeMinutes == null ? 'kein Start im Intervall' : `Ø ${nf.format(point.averageRunTimeMinutes)} Min./Start`}`;
+    return `${date}: JAZ ${nf.format(point.jaz)} · ${nf.format(point.heatKwh)} kWh Wärme`;
+  };
+  const pad = kind === 'runtime' ? { top: 18, right: 95, bottom: 32, left: 65 }
+    : { top: 18, right: hasSecondary ? 60 : 28, bottom: 32, left: 43 };
   const plotW = width - pad.left - pad.right;
   const plotH = height - pad.top - pad.bottom;
   const primary = kind === 'energy' ? points.map((point) => point.consumptionKwh)
     : kind === 'starts' ? points.map((point) => point.compressorStarts)
+      : kind === 'runtime' ? points.map(runtimeValue)
       : points.map((point) => point.jaz).filter(Number.isFinite);
   const secondary = kind === 'energy' ? points.map((point) => point.cost)
-    : kind === 'starts' ? points.map((point) => point.startsPerDay) : [];
-  const maxPrimary = Math.max(...primary, 1) * 1.15;
+    : kind === 'starts' ? points.map((point) => point.startsPerDay)
+      : kind === 'runtime' ? points.map(lineValue).filter(Number.isFinite) : [];
+  const maxPrimaryValue = Math.max(...primary, 0);
+  const maxPrimary = Math.max(maxPrimaryValue, 1) * 1.15;
   const maxSecondary = Math.max(...secondary, 1) * 1.15;
   const step = plotW / points.length;
   const x = (index) => pad.left + (index + 0.5) * step;
@@ -145,48 +169,45 @@ function renderChart(container, points, kind) {
     ? `<g class="gap-band" transform="translate(${pad.left + i * step} ${pad.top})"><title>Datenlücke: ${gapDuration(point.missingMinutes)}</title><rect width="${step}" height="${plotH}"/><rect width="${step}" height="5"/></g>`
     : '').join('');
   const y = (value, max) => pad.top + plotH - ((value ?? 0) / max) * plotH;
-  const bars = kind === 'energy' || kind === 'starts' ? points.map((point, i) => {
+  const bars = hasSecondary ? points.map((point, i) => {
     const barW = Math.min(24, Math.max(5, plotW / points.length * 0.62));
-    const value = kind === 'energy' ? point.consumptionKwh : point.compressorStarts;
-    const label = kind === 'energy'
-      ? `${dateFormatter.format(new Date(point.at))}: ${nf.format(point.consumptionKwh)} kWh · ${money.format(point.cost)}`
-      : `${dateFormatter.format(new Date(point.at))}: ${nf.format(point.compressorStarts)} Starts · ${nf.format(point.startsPerDay)} Starts/Tag`;
-    return `<rect class="chart-bar" x="${x(i) - barW / 2}" y="${y(value, maxPrimary)}" width="${barW}" height="${Math.max(0, pad.top + plotH - y(value, maxPrimary))}" rx="3"><title>${label}</title></rect>`;
+    const value = kind === 'energy' ? point.consumptionKwh : kind === 'starts' ? point.compressorStarts : runtimeValue(point);
+    const label = tooltip(point);
+    const accessible = kind === 'runtime' ? '' : `tabindex="0" role="img" aria-label="${label}"`;
+    return `<rect class="chart-bar" x="${x(i) - barW / 2}" y="${y(value, maxPrimary)}" width="${barW}" height="${Math.max(0, pad.top + plotH - y(value, maxPrimary))}" rx="3" ${accessible}><title>${label}</title></rect>`;
   }).join('') : '';
   const coords = points.map((point, i) => {
-    const value = kind === 'energy' ? point.cost : kind === 'starts' ? point.startsPerDay : point.jaz;
-    const move = !i || (kind === 'jaz' && points[i - 1].jaz == null);
-    return value == null ? null : `${move ? 'M' : 'L'} ${x(i).toFixed(1)} ${y(value, kind === 'energy' || kind === 'starts' ? maxSecondary : maxPrimary).toFixed(1)}`;
+    const value = lineValue(point);
+    const move = !i || lineValue(points[i - 1]) == null;
+    return value == null ? null : `${move ? 'M' : 'L'} ${x(i).toFixed(1)} ${y(value, hasSecondary ? maxSecondary : maxPrimary).toFixed(1)}`;
   }).filter(Boolean).join(' ');
-  const color = kind === 'energy' ? 'cost-line' : kind === 'starts' ? 'starts-line' : 'jaz-line';
+  const color = kind === 'energy' ? 'cost-line' : kind === 'starts' || kind === 'runtime' ? 'starts-line' : 'jaz-line';
   const line = coords ? `<path class="${color}" d="${coords}" />` : '';
   const dots = points.map((point, i) => {
-    const value = kind === 'energy' ? point.cost : kind === 'starts' ? point.startsPerDay : point.jaz;
+    const value = lineValue(point);
     if (value == null) return '';
-    const label = kind === 'energy'
-      ? `${dateFormatter.format(new Date(point.at))}: ${nf.format(point.consumptionKwh)} kWh · ${money.format(point.cost)}`
-      : kind === 'starts'
-        ? `${dateFormatter.format(new Date(point.at))}: ${nf.format(point.compressorStarts)} Starts · ${nf.format(point.startsPerDay)} Starts/Tag`
-        : `${dateFormatter.format(new Date(point.at))}: JAZ ${nf.format(point.jaz)} · ${nf.format(point.heatKwh)} kWh Wärme`;
-    return `<circle class="${color}-dot" cx="${x(i)}" cy="${y(value, kind === 'energy' || kind === 'starts' ? maxSecondary : maxPrimary)}" r="5" tabindex="0" role="img" aria-label="${label}"><title>${label}</title></circle>`;
+    const label = tooltip(point);
+    const accessible = kind === 'runtime' ? '' : `tabindex="0" role="img" aria-label="${label}"`;
+    return `<circle class="${color}-dot" cx="${x(i)}" cy="${y(value, hasSecondary ? maxSecondary : maxPrimary)}" r="5" ${accessible}><title>${label}</title></circle>`;
   }).join('');
+  const hitAreas = kind === 'runtime' ? points.map((point, i) => {
+    const label = tooltip(point);
+    return `<rect class="chart-hit" x="${pad.left + i * step}" y="${pad.top}" width="${step}" height="${plotH}" tabindex="0" role="img" aria-label="${label}"><title>${label}</title></rect>`;
+  }).join('') : '';
   const guides = [0, 0.5, 1].map((factor) => {
     const gy = pad.top + plotH * factor;
-    const rightLabel = kind === 'energy' || kind === 'starts'
-      ? `<text class="axis-label" x="${width - pad.right + 8}" y="${gy + 4}">${kind === 'energy' ? money.format(maxSecondary * (1 - factor)) : `${nf.format(maxSecondary * (1 - factor))}/Tag`}</text>`
+    const rightLabel = hasSecondary
+      ? `<text class="axis-label" x="${width - pad.right + 8}" y="${gy + 4}">${kind === 'energy' ? money.format(maxSecondary * (1 - factor)) : `${nf.format(maxSecondary * (1 - factor))}${kind === 'runtime' ? ' Min.' : '/Tag'}`}</text>`
       : '';
-    return `<line class="chart-grid-line" x1="${pad.left}" x2="${width - pad.right}" y1="${gy}" y2="${gy}" /><text class="axis-label" x="${pad.left - 8}" y="${gy + 4}" text-anchor="end">${nf.format(maxPrimary * (1 - factor))}</text>${rightLabel}`;
+    return `<line class="chart-grid-line" x1="${pad.left}" x2="${width - pad.right}" y1="${gy}" y2="${gy}" /><text class="axis-label" x="${pad.left - 8}" y="${gy + 4}" text-anchor="end">${kind === 'runtime' ? runtimeFormat.format(maxPrimary * (1 - factor)) : nf.format(maxPrimary * (1 - factor))}</text>${rightLabel}`;
   }).join('');
   const labelIndexes = [...new Set([0, Math.floor((points.length - 1) / 2), points.length - 1])];
-  const pointFormatter = state.summary?.interval === 'hour'
-    ? new Intl.DateTimeFormat('de-DE', { hour: '2-digit', minute: '2-digit' })
-    : dateFormatter;
   const labels = labelIndexes.map((index) => `<text class="axis-label" x="${x(index)}" y="${height - 8}" text-anchor="middle">${pointFormatter.format(new Date(points[index].at))}</text>`).join('');
-  const title = kind === 'energy' ? 'Stromverbrauch und Stromkosten' : kind === 'starts' ? 'Verdichterstarts und Starts pro Tag' : 'Jahresarbeitszahl';
-  const caption = kind === 'energy' ? `${nf.format(maxPrimary / 1.15)} kWh Verbrauch` : kind === 'starts' ? `${nf.format(maxPrimary / 1.15)} Starts im Intervall` : `JAZ ${nf.format(maxPrimary / 1.15)}`;
+  const title = kind === 'energy' ? 'Stromverbrauch und Stromkosten' : kind === 'starts' ? 'Verdichterstarts und Starts pro Tag' : kind === 'runtime' ? 'Verdichterlaufzeit und durchschnittliche Laufzeit pro Start' : 'Jahresarbeitszahl';
+  const caption = kind === 'energy' ? `${nf.format(maxPrimary / 1.15)} kWh Verbrauch` : kind === 'starts' ? `${nf.format(maxPrimary / 1.15)} Starts im Intervall` : kind === 'runtime' ? `${runtimeFormat.format(maxPrimaryValue)} ${runtimeUnit} maximale Laufzeit im Intervall` : `JAZ ${nf.format(maxPrimary / 1.15)}`;
   const legend = hasGaps ? '<span class="gap-key">Datenlücke</span>' : '';
-  container.innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="${title}">${bands}${guides}${bars}${line}${dots}${labels}</svg>${legend}<div class="chart-touch" aria-live="polite">${primary.length ? caption : 'Keine JAZ berechenbar'}</div>`;
-  container.querySelectorAll('circle').forEach((dot) => {
+  container.innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="${title}">${bands}${guides}${bars}${line}${dots}${hitAreas}${labels}</svg>${legend}<div class="chart-touch" aria-live="polite">${primary.length ? caption : 'Keine JAZ berechenbar'}</div>`;
+  container.querySelectorAll(kind === 'runtime' ? '.chart-hit' : 'circle, rect.chart-bar').forEach((dot) => {
     const title = dot.querySelector('title')?.textContent ?? '';
     const output = container.querySelector('.chart-touch');
     dot.addEventListener('pointerenter', () => { output.textContent = title; });
@@ -295,6 +316,9 @@ function renderSummary(data) {
   renderChart($('#energy-chart'), data.series, 'energy');
   renderChart($('#jaz-chart'), data.series, 'jaz');
   renderChart($('#starts-chart'), data.series, 'starts');
+  $('#runtime-chart-unit').textContent = data.interval === 'hour' ? 'Min.' : 'Std.';
+  $('#runtime-chart-method').textContent = `Quelle: ${data.compressorRunTimeSeriesMethod} · Starts aus Zählerständen werden anteilig verteilt; Ø ist ein Intervallwert.`;
+  renderChart($('#runtime-chart'), data.series, 'runtime');
 }
 
 function renderHeatingCurve(data) {
