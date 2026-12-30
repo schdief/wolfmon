@@ -178,13 +178,12 @@ test('performs OIDC PKCE, one portal session, expert login, and session keepaliv
   assert.equal(firstRead.SessionId, 42);
   await client.collect();
   const reads = calls.filter((call) => call.url.endsWith('/api/portal/GetParameterValues'));
-  assert.equal(JSON.parse(reads[1].body).GuiIdChanged, false);
-  assert.equal(JSON.parse(reads[1].body).LastAccess, 10);
+  assert.equal(JSON.parse(reads[1].body).GuiIdChanged, true);
+  assert.equal(JSON.parse(reads[1].body).LastAccess, null);
   client.lastSessionUpdate -= 61000;
   await client.collect();
   assert.equal(calls.filter((call) => call.url.endsWith('/api/portal/CreateSession2')).length, 1);
   assert.equal(calls.filter((call) => call.url.endsWith('/api/portal/UpdateSession')).length, 1);
-  client.bundleActivationIntervalMs = 0;
   await client.collect();
   const lastRead = JSON.parse(calls.filter((call) => call.url.endsWith('/api/portal/GetParameterValues')).at(-1).body);
   assert.equal(lastRead.GuiIdChanged, true);
@@ -207,7 +206,6 @@ test('performs OIDC PKCE, one portal session, expert login, and session keepaliv
       : 'recovers from UpdateSession 400 with the existing token', async () => {
       const endpoints = [];
       client.lastSessionUpdate -= 900000;
-      client.bundleActivationIntervalMs = 7200000;
       client.lastValuesById.set('stale', { id: 'stale', value: 999 });
       client.fetchFn = async (input, options) => {
         const endpoint = new URL(input).pathname.split('/').at(-1);
@@ -234,6 +232,92 @@ test('performs OIDC PKCE, one portal session, expert login, and session keepaliv
       assert.deepEqual(result.values.map(({ id }) => id), ['7', '8']);
     });
   }
+});
+
+test('refreshes both live bundles every minute and settings only every 15 minutes', async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const calls = [];
+  const client = new WolfSmartsetClient({ fetchFn: async (input, options) => {
+    if (String(input).endsWith('/UpdateSession')) return reply(200, {});
+    if (String(input).endsWith('/CreateSession2')) return reply(200, { BrowserSessionId: 1 });
+    if (String(input).includes('/ExpertLogin?')) return reply(200, { IsProfessional: true });
+    assert.ok(String(input).endsWith('/GetParameterValues'));
+    const body = JSON.parse(options.body);
+    calls.push(body);
+    assert.equal(body.GuiIdChanged, true);
+    assert.equal(body.LastAccess, null);
+    return reply(200, { LastAccess: 123, Values: body.ValueIdList.map((ValueId) => ({ ValueId, Value: now })) });
+  } });
+  Object.assign(client, {
+    system: { Id: 1, GatewayId: 2 }, accessToken: 'valid', tokenExpiresAt: now + 3600000,
+    sessionId: 1, lastSessionUpdate: now,
+    parameters: [
+      { id: '1', name: 'Verdichterfrequenz', bundleId: 21 },
+      { id: '2', name: 'Leistungsaufnahme (WP + EHZ)', bundleId: 21 },
+      { id: '3', name: 'Heizleistung', bundleId: 42, tab: '422_Einstellungen und Anzeigen' },
+      { id: '4', name: 'Verdichterstarts', bundleId: 42 },
+      { id: '5', name: 'WP010 Soll-Spreizung', bundleId: 63 },
+      { id: '6', name: 'WP011 Hysterese Heizbetrieb', bundleId: 63 },
+      { id: '7', name: 'A15 Korrektur Außentemperatur', bundleId: 84 },
+      { id: '8', name: 'ISM Softwareversion', bundleId: 105, tab: '493_ISM' },
+      { id: '9', name: 'Mo', bundleId: 126, tab: 'Mo' }
+    ]
+  });
+  const first = await client.collect();
+  assert.equal(first.values.length, 9);
+  assert.deepEqual(calls.map(({ BundleId }) => BundleId), [63, 84, 105, 126, 21, 42]);
+  const settingsValue = first.values.find(({ id }) => id === '5').value;
+  for (let minute = 1; minute <= 15; minute++) {
+    now += 60000;
+    calls.length = 0;
+    const result = await client.collect();
+    assert.deepEqual(calls.map(({ BundleId }) => BundleId),
+      minute < 15 ? [21, 42] : [63, 84, 105, 126, 21, 42]);
+    assert.equal(result.values.find(({ id }) => id === '1').value, now);
+    assert.equal(result.values.find(({ id }) => id === '3').value, now);
+    assert.equal(result.values.find(({ id }) => id === '5').value, minute < 15 ? settingsValue : now);
+  }
+  // A new portal session must fetch settings again, even before the next 15-minute boundary.
+  await client.createPortalSession();
+  calls.length = 0;
+  await client.collect();
+  assert.equal(calls.length, 6);
+});
+
+test('keeps unknown and mixed bundles live, and falls back to all bundles if none classify as live', async () => {
+  for (const parameters of [
+    [{ id: '1', name: 'Unknown sensor', bundleId: 12 }, { id: '2', name: 'Firmware', bundleId: 12 }],
+    [{ id: '1', name: 'Außentemperatur', bundleId: 12, tab: '422_Einstellungen und Anzeigen' },
+      { id: '2', name: 'Firmware', bundleId: 12, tab: '422_Einstellungen und Anzeigen' }],
+    [{ id: '1', name: 'WP010 Soll-Spreizung', bundleId: 12 }, { id: '2', name: 'Firmware', bundleId: 34 }]
+  ]) {
+    const calls = [];
+    const client = new WolfSmartsetClient({});
+    client.system = { Id: 1, GatewayId: 2 };
+    client.parameters = parameters;
+    client.portal = async (_, { body }) => {
+      calls.push(body.BundleId);
+      return { Values: body.ValueIdList.map((ValueId) => ({ ValueId, Value: 1 })) };
+    };
+    await client.collectSession();
+    calls.length = 0;
+    await client.collectSession();
+    assert.deepEqual(calls, [...new Set(parameters.map(({ bundleId }) => bundleId))]);
+  }
+});
+
+test('does not hide live bundle failures behind skipped static bundles', async () => {
+  const client = new WolfSmartsetClient({});
+  client.system = { Id: 1, GatewayId: 2 };
+  client.parameters = [
+    { id: '1', name: 'Heizleistung', bundleId: 12 },
+    { id: '2', name: 'Firmware', bundleId: 34 }
+  ];
+  client.portal = async (_, { body }) => ({ Values: [{ ValueId: body.ValueIdList[0], Value: 1 }] });
+  await client.collectSession();
+  client.portal = async () => { throw new WolfHttpError('Unavailable', 503); };
+  await assert.rejects(client.collectSession(), /Unavailable/);
 });
 
 test('retries metadata or all rejected bundles once, never rate limits or partial failures', async () => {

@@ -102,6 +102,37 @@ test('successful polls remain visible without sample writes; failed polls do not
   assert.deepEqual(result.dataGaps.gaps, [{ from: at(10), to: at(20), durationMinutes: 10, ongoing: true }]);
 });
 
+test('preserves fresh minute changes through change-only storage and runtime/energy analytics', (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  upsertParameters(db, [
+    { id: 'power', name: 'Leistungsaufnahme (WP + EHZ)', unit: 'kW' },
+    { id: 'frequency', name: 'Verdichterfrequenz', unit: 'Hz' },
+    { id: 'starts', name: 'Verdichterstarts' }
+  ]);
+  const power = [1, 2, 0, 3, 3, 0];
+  const frequency = [25, 40, 0, 45, 45, 0];
+  for (let minute = 0; minute <= 5; minute++) {
+    insertSamples(db, [
+      { id: 'power', value: power[minute] },
+      { id: 'frequency', value: frequency[minute] },
+      { id: 'starts', value: minute < 3 ? 100 : 101 }
+    ], at(minute), { deduplicate: true, startedAt: at(minute) });
+  }
+  const stored = samplesForAnalytics(db, at(0), at(5));
+  assert.deepEqual(stored.filter(({ id }) => id === 'frequency').map(({ at, value }) => [at, value]),
+    [0, 1, 2, 3, 5].map((minute) => [at(minute), frequency[minute]]));
+  const polls = successfulPolls(db, at(0), at(5));
+  const rows = restorePollSamples(stored, polls, at(0), at(5));
+  const result = calculateAnalytics(rows, at(0), at(5), 35, { pollTimestamps: polls, now: at(5) });
+  assert.equal(result.consumptionKwh, 0.14);
+  assert.equal(result.compressorStarts, 1);
+  assert.equal(result.averageRunTimeMinutes, 4);
+  assert.equal(result.series[0].compressorRunMinutes, 4);
+  assert.equal(result.series[0].averageRunTimeMinutes, 4);
+  assert.equal(result.dataGaps.count, 0);
+});
+
 test('persists parameter metadata and readings and includes the boundary sample for analysis', () => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'wolfmon-db-'));
   const filename = path.join(folder, 'data.sqlite');

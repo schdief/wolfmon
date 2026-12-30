@@ -115,6 +115,17 @@ function normalizeWolfValue(value, unit) {
   return Number.isFinite(number) ? number / 1000 : value;
 }
 
+function isStaticParameter(parameter) {
+  const name = parameter.name ?? '';
+  if (/^(?:WP|A|HG|MI|SO)\d+\b/i.test(name)) return true;
+  if (/firmware|softwareversion|hardwareversion|seriennummer|herstell(?:jahr|woche)/i.test(name)) return true;
+  if (/temperatur|fühler|fuehler|leistung|frequenz|durchfluss|druck|verdichter|betriebsart|betriebsstunden|starts|wärme|waerme|energie|verbrauch|drehzahl|pumpe|ventil|status|störcode|stoercode|^DFL\b|^DHK\b/i.test(name)) {
+    return /soll|korrektur|heizkurve|hysterese|grenze|minimal|maximal|freigabe|leistungsklasse/i.test(name);
+  }
+  return /(?:^|_)(?:ISM|Anlagenparameter|Einstellungen|Gemeinsame Einstellungen|SmartHome Info)$|BM2(?:Date|Time)$|^(?:Mo|Di|Mi|Do|Fr|Sa|So|StartDate|StartTime|StopDate|StopTime)$/i.test(parameter.tab ?? '')
+    || /programmwahl|zeitprogramm|raum(?:einfluss|regler)|kreisart|reglertyp|sparfaktor|(?:party|urlaubs)modus|umschaltung/i.test(name);
+}
+
 function loginPageMessage(html) {
   const block = html.match(/<(?:div|span|p)[^>]*class=["'][^"']*(?:validation|error|alert)[^"']*["'][^>]*>([\s\S]*?)<\/(?:div|span|p)>/i)?.[1];
   if (!block) return '';
@@ -136,9 +147,8 @@ export class WolfSmartsetClient {
     this.tokenExpiresAt = 0;
     this.sessionId = null;
     this.lastSessionUpdate = 0;
-    this.lastAccessByBundle = new Map();
-    this.lastActivatedByBundle = new Map();
-    this.bundleActivationIntervalMs = 2 * 60 * 60 * 1000;
+    this.lastReadByBundle = new Map();
+    this.staticBundleIntervalMs = 15 * 60 * 1000;
     this.lastValuesById = new Map();
     this.system = null;
     this.systems = [];
@@ -302,8 +312,7 @@ export class WolfSmartsetClient {
     this.sessionId = session.BrowserSessionId;
     if (this.sessionId == null) throw new Error('Wolf hat keine Portal-Session-ID zurückgegeben.');
     this.lastSessionUpdate = Date.now();
-    this.lastAccessByBundle.clear();
-    this.lastActivatedByBundle.clear();
+    this.lastReadByBundle.clear();
     this.lastValuesById.clear();
     if (this.expertEnabled) {
       this.expertLoginStatus = 'pending';
@@ -422,10 +431,19 @@ export class WolfSmartsetClient {
       if (!bundles.has(bundle)) bundles.set(bundle, []);
       bundles.get(bundle).push(parameter);
     }
-    for (const [bundleId, parameters] of bundles) {
+    const liveBundles = new Set([...bundles].filter(([, parameters]) =>
+      parameters.some((parameter) => !isStaticParameter(parameter))).map(([id]) => id));
+    if (!liveBundles.size) for (const id of bundles.keys()) liveBundles.add(id);
+    // Leave the gateway on a live bundle, not on the ISM/settings page.
+    const orderedBundles = [...bundles].sort(([a], [b]) =>
+      Number(liveBundles.has(a)) - Number(liveBundles.has(b)));
+    let requestedBundles = 0;
+    for (const [bundleId, parameters] of orderedBundles) {
+      const lastRead = this.lastReadByBundle.get(bundleId);
+      if (!liveBundles.has(bundleId) && lastRead !== undefined
+        && Date.now() - lastRead < this.staticBundleIntervalMs) continue;
+      requestedBundles++;
       this.phase = `Werteabruf Bundle ${bundleId}`;
-      const lastActivated = this.lastActivatedByBundle.get(bundleId) ?? 0;
-      const activate = !lastActivated || Date.now() - lastActivated >= this.bundleActivationIntervalMs;
       let response;
       try {
         response = await this.portal('api/portal/GetParameterValues', {
@@ -436,9 +454,9 @@ export class WolfSmartsetClient {
             ValueIdList: parameters.map((parameter) => /^\d+$/.test(parameter.id) ? Number(parameter.id) : parameter.id),
             GatewayId: this.system.GatewayId,
             SystemId: this.system.Id,
-            GuiIdChanged: activate,
+            GuiIdChanged: true,
             SessionId: this.sessionId,
-            LastAccess: activate ? null : this.lastAccessByBundle.get(bundleId) ?? null
+            LastAccess: null
           }
         }, true, false);
         if (response.ErrorCode || response.ErrorType) {
@@ -450,8 +468,7 @@ export class WolfSmartsetClient {
         this.bundleErrors.push(`Bundle ${bundleId}: ${error.message}`);
         continue;
       }
-      this.lastAccessByBundle.set(bundleId, response.LastAccess ?? this.lastAccessByBundle.get(bundleId) ?? null);
-      if (activate) this.lastActivatedByBundle.set(bundleId, Date.now());
+      this.lastReadByBundle.set(bundleId, Date.now());
       const byId = new Map(parameters.map((item) => [String(item.id), item]));
       for (const value of response.Values ?? []) {
         const parameter = byId.get(String(value.ValueId));
@@ -464,7 +481,7 @@ export class WolfSmartsetClient {
         }
       }
     }
-    if (failures.length && failures.length === bundles.size) {
+    if (failures.length && failures.length === requestedBundles) {
       throw failures.find((error) => !isSessionError(error)) ?? failures[0];
     }
     values.push(...this.lastValuesById.values());
